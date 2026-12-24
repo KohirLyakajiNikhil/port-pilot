@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "port-pilot"
+rootProject.name = "PortPilot"
 include(":app")

@@ -1,4 +1,96 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Port Pilot</string>
+    <string name="title_connections">Connections</string>
+    <string name="title_terminal">Terminal</string>
+    <string name="title_stats">Server Stats</string>
+    <string name="title_sftp">SFTP</string>
+    <string name="title_tunnels">Tunnels</string>
+    <string name="title_add_connection">New Connection</string>
+    <string name="title_connection_details">Connection Details</string>
+
+    <!-- Connection form -->
+    <string name="label_name">Connection Name</string>
+    <string name="hint_name">e.g. Production Server</string>
+    <string name="label_host">Host</string>
+    <string name="hint_host">e.g. 192.168.1.100 or example.com</string>
+    <string name="label_port">Port</string>
+    <string name="hint_port">22</string>
+    <string name="label_username">Username</string>
+    <string name="hint_username">e.g. admin</string>
+    <string name="label_auth_method">Authentication Method</string>
+    <string name="auth_password">Password</string>
+    <string name="auth_ssh_key">SSH Key</string>
+    <string name="label_password">Password</string>
+    <string name="hint_password">Enter your password</string>
+    <string name="label_private_key">Private Key</string>
+    <string name="hint_private_key">Paste your private key (OpenSSH format)</string>
+    <string name="label_key_file">Key File</string>
+    <string name="button_browse_key">Browse Key File</string>
+    <string name="label_passphrase">Key Passphrase (optional)</string>
+    <string name="hint_passphrase">Enter passphrase if your key is encrypted</string>
+    <string name="button_save">Save Connection</string>
+    <string name="button_cancel">Cancel</string>
+    <string name="button_connect">Connect</string>
+    <string name="button_disconnect">Disconnect</string>
+    <string name="button_delete">Delete</string>
+    <string name="button_edit">Edit</string>
+
+    <!-- Connection states -->
+    <string name="status_connected">Connected</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_connecting">Connecting...</string>
+    <string name="status_error">Error</string>
+    <string name="status_reconnecting">Reconnecting...</string>
+
+    <!-- Terminal -->
+    <string name="hint_command">Type a command...</string>
+    <string name="button_send">Send</string>
+    <string name="button_clear">Clear</string>
+    <string name="toast_connection_lost">Connection lost</string>
+    <string name="toast_command_sent">Command sent</string>
+
+    <!-- Server Stats -->
+    <string name="label_cpu">CPU</string>
+    <string name="label_ram">RAM</string>
+    <string name="label_uptime">Uptime</string>
+    <string name="label_load">Load Average</string>
+    <string name="label_processes">Processes</string>
+    <string name="label_hostname">Hostname</string>
+    <string name="label_kernel">Kernel</string>
+    <string name="button_refresh">Refresh</string>
+
+    <!-- SFTP -->
+    <string name="sftp_empty">No files</string>
+    <string name="sftp_upload">Upload</string>
+    <string name="sftp_download">Download</string>
+    <string name="sftp_delete">Delete</string>
+    <string name="sftp_parent">Parent Directory</string>
+
+    <!-- Tunnels -->
+    <string name="label_local_port">Local Port</string>
+    <string name="label_remote_host">Remote Host</string>
+    <string name="label_remote_port">Remote Port</string>
+    <string name="button_add_tunnel">Add Tunnel</string>
+    <string name="tunnel_empty">No active tunnels</string>
+
+    <!-- Errors -->
+    <string name="error_connection_failed">Connection failed</string>
+    <string name="error_auth_failed">Authentication failed</string>
+    <string name="error_timeout">Connection timed out</string>
+    <string name="error_host_key">Host key verification failed</string>
+    <string name="error_invalid_key">Invalid private key</string>
+    <string name="error_saving">Error saving connection</string>
+    <string name="error_loading">Error loading connections</string>
+    <string name="error_unknown">An unknown error occurred</string>
+
+    <!-- Notifications -->
+    <string name="channel_ssh">SSH Connections</string>
+    <string name="notification_channel_desc">Keeps SSH connections alive in the background</string>
+    <string name="notification_active_connection">Active SSH connection</string>
+    <string name="notification_tap_to_return">Tap to return to Port Pilot</string>
+
+    <!-- Actions -->
+    <string name="action_save">Save</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
 </resources>
