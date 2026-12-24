@@ -59,32 +59,38 @@ jobs:
       - name: Generate release notes
         id: releasenotes
         run: |
-          # Find the previous release's target commit to build a changelog against it.
+          # Fetch the previous release's target commit so we can build a changelog.
           PREV_SHA=""
-          if curl -sSL -H "User-Agent: port-pilot-ci" \
-            "https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-dev" \
-            | grep -q '"target_commitish"'; then
-            PREV_SHA=$(curl -sSL -H "User-Agent: port-pilot-ci" \
-              "https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-dev" \
-              | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('target_commitish',''))" 2>/dev/null || true)
+          GH_RESP=$(curl -sSL -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-dev" 2>/dev/null || true)
+          if echo "$GH_RESP" | grep -q '"target_commitish"'; then
+            PREV_SHA=$(echo "$GH_RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('target_commitish',''))" 2>/dev/null || true)
           fi
-
           echo "Previous release commit: ${PREV_SHA:-none}"
 
+          # Build the changelog range.
           if [ -n "$PREV_SHA" ] && [ "$PREV_SHA" != "${{ github.sha }}" ]; then
+            git fetch --quiet origin "${PREV_SHA}" 2>/dev/null || true
             RANGE="${PREV_SHA}..HEAD"
           else
             RANGE="HEAD~10..HEAD"
           fi
 
+          CHANGELOG=$(git log "$RANGE" --pretty=format:"- %s (%h)" --no-merges 2>/dev/null || true)
+
           {
-            echo "## Port Pilot v${{ steps.appver.outputs.name }} (build ${{ steps.appver.outputs.code }})"
+            cat RELEASE_NOTES.md
             echo ""
-            echo "Automated build from \`${{ github.sha }}\`"
+            echo "---"
             echo ""
             echo "### Changes since previous release"
             echo ""
-            git log "$RANGE" --pretty=format:"- %s (%h)" --no-merges || true
+            if [ -n "$CHANGELOG" ]; then
+              echo "$CHANGELOG"
+            else
+              echo "_No new commits since previous release._"
+            fi
             echo ""
             echo "### Downloads"
             echo "- **\`app-debug.apk\`** — Debug build"
