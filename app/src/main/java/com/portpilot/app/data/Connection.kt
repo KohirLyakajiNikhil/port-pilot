@@ -1,10 +1,5 @@
 package com.portpilot.app.data
 
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.preferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import com.portpilot.app.data.Connection.AuthMethod
-
 data class Connection(
     val id: String,
     val name: String,
@@ -21,27 +16,6 @@ data class Connection(
     val createdAt: Long = System.currentTimeMillis()
 ) {
     enum class AuthMethod { PASSWORD, SSH_KEY }
-
-    fun copy(
-        id: String = this.id,
-        name: String = this.name,
-        host: String = this.host,
-        port: Int = this.port,
-        username: String = this.username,
-        authMethod: AuthMethod = this.authMethod,
-        password: String? = this.password,
-        privateKey: String? = this.privateKey,
-        keyFilePath: String? = this.keyFilePath,
-        keyPassphrase: String? = this.keyPassphrase,
-        isConnected: Boolean = this.isConnected,
-        lastConnected: Long = this.lastConnected,
-        createdAt: Long = this.createdAt
-    ): Connection =
-        Connection(
-            id, name, host, port, username, authMethod,
-            password, privateKey, keyFilePath, keyPassphrase,
-            isConnected, lastConnected, createdAt
-        )
 }
 
 data class ConnectionStatus(
@@ -75,10 +49,10 @@ data class SftpFile(
     val path: String,
     val isDirectory: Boolean,
     val size: Long,
-    val permissions: String,
-    val owner: String,
-    val group: String,
-    val modifiedAt: Long
+    val permissions: String = "",
+    val owner: String = "",
+    val group: String = "",
+    val modifiedAt: Long = 0
 )
 
 data class Tunnel(

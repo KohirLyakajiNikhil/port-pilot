@@ -1,16 +1,13 @@
-package com.portpilot.app.ui
+package com.portpilot.app
 
+import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.appcompat.app.AppCompatActivity
-import android.os.Bundle
-import com.portpilot.app.AppViewModel
-import com.portpilot.app.R
-import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.viewmodel.compose.viewModel
+import com.portpilot.app.ui.AppRoot
+import com.portpilot.app.ui.PortPilotTheme
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             PortPilotTheme {

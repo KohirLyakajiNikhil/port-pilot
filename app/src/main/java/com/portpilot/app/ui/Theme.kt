@@ -1,81 +1,94 @@
 package com.portpilot.app.ui
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.Color
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Typography
-import androidx.compose.material3.Shapes
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.portpilot.app.R
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
-private val DarkColorScheme = ColorScheme(
+/** Extra semantic colors used across the UI. */
+val ColorScheme.success: Color get() = Color(0xFF10B981)
+val ColorScheme.warning: Color get() = Color(0xFFF59E0B)
+val ColorScheme.terminalBackground: Color get() = Color(0xFF0F172A)
+val ColorScheme.terminalText: Color get() = Color(0xFFE2E8F0)
+
+private val DarkColors = darkColorScheme(
     primary = Color(0xFF818CF8),
-    primaryContainer = Color(0xFF312E81),
-    secondary = Color(0xFFF472B6),
-    secondaryContainer = Color(0xFF701A75),
-    background = Color(0xFF0F172A),
-    surface = Color(0xFF1E293B),
-    surfaceVariant = Color(0xFF334155),
     onPrimary = Color(0xFF1E1B4B),
-    onSecondary = Color(0xFF1E1B4B),
+    primaryContainer = Color(0xFF312E81),
     onPrimaryContainer = Color(0xFFE0E7FF),
+    inversePrimary = Color(0xFF6366F1),
+    secondary = Color(0xFFF472B6),
+    onSecondary = Color(0xFF1E1B4B),
+    secondaryContainer = Color(0xFF701A75),
     onSecondaryContainer = Color(0xFFFCE7F3),
+    background = Color(0xFF0F172A),
     onBackground = Color(0xFFF8FAFC),
+    surface = Color(0xFF1E293B),
     onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0xFF334155),
     onSurfaceVariant = Color(0xFFCBD5E1),
-    outline = Color(0xFF475569),
-    outlineVariant = Color(0xFF334155),
+    surfaceTint = Color(0xFF818CF8),
     inverseSurface = Color(0xFFF8FAFC),
     inverseOnSurface = Color(0xFF1E293B),
-    inversePrimary = Color(0xFF6366F1),
-    surfaceDisabled = Color(0xFF334155),
-    onSurfaceDisabled = Color(0xFF64748B),
-    surfaceDim = Color(0xFF0B1120),
-    surfaceBright = Color(0xFF1E293B),
+    error = Color(0xFFEF4444),
+    onError = Color.White,
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFFFEE2E2),
+    outline = Color(0xFF475569),
+    outlineVariant = Color(0xFF334155),
+    scrim = Color(0xFF000000)
 )
 
-private val LightColorScheme = ColorScheme(
+private val LightColors = lightColorScheme(
     primary = Color(0xFF6366F1),
+    onPrimary = Color.White,
     primaryContainer = Color(0xFFE0E7FF),
-    secondary = Color(0xFFEC4899),
-    secondaryContainer = Color(0xFFFCE7F3),
-    background = Color(0xFFFAFAFA),
-    surface = Color(0xFFFFFFFF),
-    surfaceVariant = Color(0xFFF3F4F6),
-    onPrimary = Color(0xFFFFFFFF),
-    onSecondary = Color(0xFFFFFFFF),
     onPrimaryContainer = Color(0xFF1E1B4B),
+    inversePrimary = Color(0xFF818CF8),
+    secondary = Color(0xFFEC4899),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFFCE7F3),
     onSecondaryContainer = Color(0xFF701A75),
+    background = Color(0xFFFAFAFA),
     onBackground = Color(0xFF111827),
+    surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF111827),
+    surfaceVariant = Color(0xFFF3F4F6),
     onSurfaceVariant = Color(0xFF4B5563),
-    outline = Color(0xFFE5E7EB),
-    outlineVariant = Color(0xFFE5E7EB),
+    surfaceTint = Color(0xFF6366F1),
     inverseSurface = Color(0xFF111827),
     inverseOnSurface = Color(0xFFFAFAFA),
-    inversePrimary = Color(0xFF818CF8),
-    surfaceDisabled = Color(0xFFF3F4F6),
-    onSurfaceDisabled = Color(0xFF9CA3AF),
-    surfaceDim = Color(0xFFF3F4F6),
-    surfaceBright = Color(0xFFFFFFFF),
+    error = Color(0xFFDC2626),
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D),
+    outline = Color(0xFFD1D5DB),
+    outlineVariant = Color(0xFFE5E7EB),
+    scrim = Color(0xFF000000)
 )
 
 @Composable
-fun PortPilotTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+fun PortPilotTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = if (darkTheme) DarkColors else LightColors,
         typography = Typography(),
         shapes = Shapes(
+            extraSmall = RoundedCornerShape(4.dp),
             small = RoundedCornerShape(8.dp),
             medium = RoundedCornerShape(12.dp),
-            large = RoundedCornerShape(16.dp)
+            large = RoundedCornerShape(16.dp),
+            extraLarge = RoundedCornerShape(28.dp)
         ),
         content = content
     )
 }
-
-fun isSystemInDarkTheme(): Boolean = false // Simplified; can be enhanced with local configuration

@@ -1,256 +1,356 @@
 package com.portpilot.app.service
 
-import android.app.Notification
-import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
-import android.content.Intent
-import android.os.Binder
-import android.os.IBinder
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import com.hierynomus.sshj.SSHClient
-import com.hierynomus.sshj.connection.channel.Channel.Session
-import com.hierynomus.sshj.connection.channel.DirectTcpipChannel
-import com.hierynomus.sshj.transport.verification.PromiscuousVerifier
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.ConnectionRepository
+import com.portpilot.app.data.ConnectionStatus
 import com.portpilot.app.data.ServerStats
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
-import java.nio.charset.StandardCharsets
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import com.portpilot.app.data.SftpFile
+import com.portpilot.app.data.Tunnel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
+import net.schmizz.sshj.connection.channel.direct.Parameters
+import net.schmizz.sshj.transport.verification.PromiscuousVerifier
+import net.schmizz.sshj.userauth.keyprovider.KeyProvider
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
-class SshConnectionManager(private val context: Context) : CoroutineScope by CoroutineScope(Dispatchers.IO) {
+/**
+ * Owns all live SSH sessions. A single instance is shared between the foreground
+ * service and the UI so connections survive configuration changes and backgrounding.
+ */
+class SshConnectionManager private constructor(private val context: Context) {
 
-    private val connections = mutableMapOf<String, SshSessionHolder>()
+    companion object {
+        @Volatile
+        private var instance: SshConnectionManager? = null
+
+        fun getInstance(context: Context): SshConnectionManager =
+            instance ?: synchronized(this) {
+                instance ?: SshConnectionManager(context.applicationContext).also { instance = it }
+            }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val holders = ConcurrentHashMap<String, SessionHolder>()
+
+    inner class SessionHolder {
+        var client: SSHClient? = null
+        val activeTunnels = ConcurrentHashMap<String, TunnelHandle>()
+
+        fun close() {
+            activeTunnels.values.forEach { it.close() }
+            activeTunnels.clear()
+            runCatching { client?.disconnect() }
+            runCatching { client?.close() }
+            client = null
+        }
+    }
+
+    class TunnelHandle(
+        private val forwarder: LocalPortForwarder,
+        private val serverSocket: ServerSocket
+    ) {
+        fun close() {
+            runCatching { forwarder.close() }
+            runCatching { serverSocket.close() }
+        }
+    }
+
+    // ------------------------------------------------------------------ lifecycle
 
     fun connect(connection: Connection, callback: (ConnectionStatus) -> Unit) {
-        launch {
-            try {
-                val holder = SshSessionHolder()
-                holder.client = SSHClient()
-                holder.client.addHostKeyVerifier(PromiscuousVerifier())
+        // Drop any previous session for this connection before reconnecting.
+        holders.remove(connection.id)?.close()
 
-                holder.client.connect(connection.host, connection.port)
+        scope.launch {
+            val client = SSHClient()
+            try {
+                client.addHostKeyVerifier(PromiscuousVerifier())
+                client.connectTimeout = 15000
+                client.connect(connection.host, connection.port)
 
                 when (connection.authMethod) {
                     Connection.AuthMethod.PASSWORD -> {
-                        holder.client.authPassword(connection.username, connection.password ?: "")
+                        client.authPassword(connection.username, connection.password ?: "")
                     }
                     Connection.AuthMethod.SSH_KEY -> {
-                        val key = connection.privateKey ?: connection.keyFilePath?.let { readKeyFile(it) }
-                            ?: throw Exception("No private key provided")
-                        holder.client.authPublickey(connection.username, key, connection.keyPassphrase)
+                        val provider = loadKeyProvider(client, connection)
+                        client.authPublickey(connection.username, provider)
                     }
                 }
 
-                holder.session = holder.client.startSession()
-
-                connections[connection.id] = holder
-
+                val holder = SessionHolder()
+                holder.client = client
+                holders[connection.id] = holder
+                runCatching { ConnectionRepository.setConnectionStatus(connection.id, true, "connected") }
                 withContext(Dispatchers.Main) {
                     callback(ConnectionStatus(connection.id, true, "connected"))
                 }
-                ConnectionRepository.setConnectionStatus(connection.id, true, "connected")
-
             } catch (e: Exception) {
+                runCatching { client.disconnect() }
+                runCatching { client.close() }
+                runCatching { ConnectionRepository.setConnectionStatus(connection.id, false, "error") }
                 withContext(Dispatchers.Main) {
-                    callback(ConnectionStatus(connection.id, false, "error", e.message ?: "Connection failed"))
+                    callback(
+                        ConnectionStatus(
+                            connectionId = connection.id,
+                            isConnected = false,
+                            status = "error",
+                            errorMessage = e.message ?: "Connection failed"
+                        )
+                    )
                 }
-                ConnectionRepository.setConnectionStatus(connection.id, false, "error", e.message)
             }
         }
     }
 
     fun disconnect(connectionId: String) {
-        val holder = connections.remove(connectionId)
-        holder?.close()
-        ConnectionRepository.setConnectionStatus(connectionId, false, "disconnected")
+        holders.remove(connectionId)?.close()
     }
+
+    fun isConnected(connectionId: String): Boolean = holders.containsKey(connectionId)
+
+    fun getConnectedConnectionIds(): List<String> = holders.keys.toList()
+
+    private fun loadKeyProvider(client: SSHClient, connection: Connection): KeyProvider {
+        val passphrase = connection.keyPassphrase
+        val keyText = connection.privateKey?.takeIf { it.isNotBlank() }
+
+        if (keyText != null) {
+            val normalized = if (keyText.endsWith("\n")) keyText else "$keyText\n"
+            val tmp = File.createTempFile("portpilot_key_", ".pem", context.cacheDir)
+            tmp.writeText(normalized)
+            tmp.deleteOnExit()
+            return if (passphrase.isNullOrBlank()) {
+                client.loadKeys(tmp.absolutePath)
+            } else {
+                client.loadKeys(tmp.absolutePath, passphrase)
+            }
+        }
+
+        val path = connection.keyFilePath
+        if (!path.isNullOrBlank()) {
+            return if (passphrase.isNullOrBlank()) {
+                client.loadKeys(path)
+            } else {
+                client.loadKeys(path, passphrase)
+            }
+        }
+
+        throw IllegalStateException("No private key provided")
+    }
+
+    // ------------------------------------------------------------------ commands
 
     fun executeCommand(connectionId: String, command: String, callback: (String) -> Unit) {
-        val holder = connections[connectionId] ?: return
-        launch {
-            try {
-                val session = holder.session!!
-                val output = ByteArrayOutputStream()
-                val error = ByteArrayOutputStream()
+        val holder = holders[connectionId]
+        if (holder == null) {
+            callback("Not connected")
+            return
+        }
+        scope.launch {
+            val result = runCatching { runCommand(holder, command) }
+                .getOrElse { "Error: ${it.message ?: "Command failed"}" }
+            withContext(Dispatchers.Main) { callback(result) }
+        }
+    }
 
-                session.exec(command, output, error)
-                session.join()
+    private fun runCommand(holder: SessionHolder, command: String, timeoutSeconds: Long = 20): String {
+        val client = holder.client ?: throw IllegalStateException("No client")
+        val session = client.startSession()
+        try {
+            val cmd = session.exec(command)
+            // Wait for the remote command to finish (or time out) before draining output.
+            cmd.join(timeoutSeconds, TimeUnit.SECONDS)
+            val timedOut = cmd.isOpen
+            if (timedOut) runCatching { cmd.close() }
 
-                val result = output.toString(StandardCharsets.UTF_8)
-                val errResult = error.toString(StandardCharsets.UTF_8)
-                val fullResult = if (errResult.isNotBlank()) result + "\n[ERROR]\n" + errResult else result
+            val out = cmd.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            val err = cmd.errorStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
 
-                withContext(Dispatchers.Main) {
-                    callback(fullResult)
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    callback("Error: ${e.message ?: "Command failed"}")
-                }
+            if (timedOut) {
+                val partial = listOf(out, err).filter { it.isNotBlank() }.joinToString("\n").trim()
+                val notice = "[command timed out after ${timeoutSeconds}s]"
+                return if (partial.isEmpty()) notice else "$partial\n$notice"
             }
+
+            return when {
+                out.isBlank() && err.isNotBlank() -> err.trim()
+                err.isNotBlank() -> out.trimEnd() + "\n" + err.trim()
+                else -> out.trimEnd()
+            }
+        } finally {
+            runCatching { session.close() }
         }
     }
 
-    fun openShell(connectionId: String, callback: (Session, SSHClient) -> Unit) {
-        val holder = connections[connectionId] ?: return
-        try {
-            val session = holder.client.startSession()
-            session.allocatePTY("xterm", 80, 24, 800, 600, emptyMap())
-            session.startShell()
-            holder.session = session
-            callback(session, holder.client)
-        } catch (e: Exception) {
-            // Shell open failed
-        }
-    }
-
-    fun sendToShell(connectionId: String, data: String) {
-        val holder = connections[connectionId] ?: return
-        try {
-            holder.session!!.write(data.toByteArray(StandardCharsets.UTF_8))
-            holder.session!!.flush()
-        } catch (e: Exception) {
-            // Ignore write errors
-        }
-    }
-
-    fun closeShell(connectionId: String) {
-        val holder = connections[connectionId] ?: return
-        try {
-            holder.session?.close()
-        } catch (e: Exception) {
-            // Ignore
-        }
-    }
+    // ------------------------------------------------------------------ server stats
 
     fun getServerStats(connectionId: String, callback: (ServerStats?) -> Unit) {
-        val holder = connections[connectionId] ?: return
-        launch {
-            try {
-                val session = holder.session!!
-                val stats = collectServerStats(session)
-                withContext(Dispatchers.Main) { callback(stats) }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) { callback(null) }
-            }
+        val holder = holders[connectionId]
+        if (holder == null) {
+            callback(null)
+            return
+        }
+        scope.launch {
+            val stats = runCatching { collectServerStats(holder) }.getOrNull()
+            withContext(Dispatchers.Main) { callback(stats) }
         }
     }
 
-    private fun collectServerStats(session: Session): ServerStats {
-        val getCmd = { cmd: String ->
-            val out = ByteArrayOutputStream()
-            val err = ByteArrayOutputStream()
-            session.exec(cmd, out, err)
-            session.join()
-            out.toString(StandardCharsets.UTF_8).trim()
+    private fun collectServerStats(holder: SessionHolder): ServerStats {
+        val hostname = runCommand(holder, "hostname 2>/dev/null || echo unknown").trim().ifBlank { "unknown" }
+        val kernel = runCommand(holder, "uname -r 2>/dev/null || echo unknown").trim().ifBlank { "unknown" }
+        val uptimeSeconds = runCommand(holder, "cut -d. -f1 /proc/uptime 2>/dev/null || echo 0")
+            .trim()
+            .toLongOrNull() ?: 0L
+
+        // CPU usage: sample /proc/stat twice.
+        val cpu1 = parseCpuTimes(runCommand(holder, "head -1 /proc/stat"))
+        Thread.sleep(200)
+        val cpu2 = parseCpuTimes(runCommand(holder, "head -1 /proc/stat"))
+        val cpuPercent = computeCpuPercent(cpu1, cpu2)
+
+        // Memory (values are in kB).
+        val memInfo = runCommand(holder, "cat /proc/meminfo 2>/dev/null || true")
+        val memTotalKB = extractMemValue(memInfo, "MemTotal")
+        val memAvailableKB = extractMemValue(memInfo, "MemAvailable").let {
+            if (it > 0) it else extractMemValue(memInfo, "MemFree")
         }
+        val memUsedKB = (memTotalKB - memAvailableKB).coerceAtLeast(0)
+        val ramPercent = if (memTotalKB > 0) memUsedKB.toDouble() / memTotalKB * 100.0 else 0.0
 
-        val hostname = getCmd("hostname").ifBlank { "unknown" }
-        val kernel = getCmd("uname -r").ifBlank { "unknown" }
-        val uptimeStr = getCmd("cat /proc/uptime | awk '{print int($1)}'")
-        val uptimeSeconds = uptimeStr.toLongOrNull() ?: 0
+        // Disk usage of the root filesystem (1K blocks).
+        val diskLine = runCommand(holder, "df -kP / 2>/dev/null | tail -1").trim()
+        val diskParts = diskLine.split(Regex("\\s+"))
+        val diskTotalKB = diskParts.getOrNull(1)?.toLongOrNull() ?: 0L
+        val diskUsedKB = diskParts.getOrNull(2)?.toLongOrNull() ?: 0L
+        val diskPercent = if (diskTotalKB > 0) diskUsedKB.toDouble() / diskTotalKB * 100.0 else 0.0
 
-        // CPU usage from /proc/stat
-        val cpuStat1 = getCmd("head -1 /proc/stat")
-        val cpuUsage = calculateCpuUsage(cpuStat1)
+        // Load average.
+        val loadStr = runCommand(holder, "cat /proc/loadavg 2>/dev/null || true").trim()
+        val loadAvg = loadStr.split(Regex("\\s+")).take(3).mapNotNull { it.toDoubleOrNull() }
 
-        // RAM from /proc/meminfo
-        val memInfo = getCmd("cat /proc/meminfo")
-        val memTotal = extractMemValue(memInfo, "MemTotal")
-        val memAvailable = extractMemValue(memInfo, "MemAvailable")
-        val memUsed = memTotal - memAvailable
-        val ramPercent = if (memTotal > 0) (memUsed.toDouble() / memTotal) * 100 else 0.0
-
-        // Disk
-        val diskInfo = getCmd("df / | tail -1 | awk '{print $2, $3, $5}'")
-        val diskParts = diskInfo.split(" ").filter { it.isNotBlank() }
-        val diskTotal = diskParts.getOrNull(0)?.toLongOrNull() ?: 0
-        val diskUsed = diskParts.getOrNull(1)?.toLongOrNull() ?: 0
-        val diskPercent = if (diskTotal > 0) (diskUsed.toDouble() / diskTotal) * 100 else 0.0
-
-        // Load average
-        val loadStr = getCmd("cat /proc/loadavg")
-        val loadParts = loadStr.split(" ").filter { it.isNotBlank() }
-        val loadAvg = loadParts.take(3).mapNotNull { it.toDoubleOrNull() }
-
-        // Process count
-        val procCount = getCmd("ps -e | wc -l").toIntOrNull() ?: 0
+        // Process count (minus header line, clamped to zero).
+        val procCount = (runCommand(holder, "ps -e 2>/dev/null | wc -l").trim().toIntOrNull() ?: 1)
+            .minus(1)
+            .coerceAtLeast(0)
 
         return ServerStats(
             hostname = hostname,
             kernel = kernel,
             uptimeSeconds = uptimeSeconds,
-            cpuPercent = cpuUsage,
-            ramTotalMB = memTotal / 1024,
-            ramUsedMB = memUsed / 1024,
+            cpuPercent = cpuPercent,
+            ramTotalMB = memTotalKB / 1024,
+            ramUsedMB = memUsedKB / 1024,
             ramPercent = ramPercent,
-            diskTotalMB = diskTotal / 1024,
-            diskUsedMB = diskUsed / 1024,
+            diskTotalMB = diskTotalKB / 1024,
+            diskUsedMB = diskUsedKB / 1024,
             diskPercent = diskPercent,
             loadAverage = loadAvg,
             processCount = procCount
         )
     }
 
-    private var lastCpuTimes: List<Long>? = null
+    private fun parseCpuTimes(statLine: String): List<Long>? {
+        val parts = statLine.trim().split(Regex("\\s+"))
+        if (parts.size < 8) return null
+        return parts.subList(1, 8).mapNotNull { it.toLongOrNull() }.takeIf { it.size == 7 }
+    }
 
-    private fun calculateCpuUsage(cpuStat: String): Double {
-        val parts = cpuStat.split(" ").filter { it.isNotBlank() }
-        if (parts.size < 8) return 0.0
-
-        // user, nice, system, idle, iowait, irq, softirq, steal
-        val times = parts.take(8).mapNotNull { it.toLongOrNull() }
-        if (times.size < 8) return 0.0
-
-        val total = times.sum()
-        val idle = times[3] + times[4] // idle + iowait
-
-        lastCpuTimes?.let { prev ->
-            val totalDelta = total - prev[0]
-            val idleDelta = idle - prev[1]
-            return if (totalDelta > 0) ((totalDelta - idleDelta).toDouble() / totalDelta) * 100 else 0.0
+    private fun computeCpuPercent(a: List<Long>?, b: List<Long>?): Double {
+        if (a == null || b == null) return 0.0
+        val totalA = a.sum()
+        val totalB = b.sum()
+        val idleA = a[3] + a[4]
+        val idleB = b[3] + b[4]
+        val totalDelta = totalB - totalA
+        val idleDelta = idleB - idleA
+        return if (totalDelta > 0) {
+            ((totalDelta - idleDelta).toDouble() / totalDelta * 100.0).coerceIn(0.0, 100.0)
+        } else {
+            0.0
         }
-
-        lastCpuTimes = listOf(total, idle)
-        return 0.0
     }
 
     private fun extractMemValue(memInfo: String, key: String): Long {
-        val line = memInfo.lines().firstOrNull { it.startsWith("$key:") } ?: return 0
-        return line.split(":")[1].trim().removeSuffix(" kB").toLongOrNull() ?: 0
+        val line = memInfo.lineSequence().firstOrNull { it.startsWith("$key:") } ?: return 0L
+        return line.substringAfter(":").trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L
     }
 
-    private fun readKeyFile(path: String): String {
-        val file = java.io.File(path)
-        return file.readText()
-    }
+    // ------------------------------------------------------------------ SFTP
 
-    fun isConnected(connectionId: String): Boolean {
-        return connections[connectionId] != null
-    }
-
-    fun getConnectedConnectionIds(): List<String> {
-        return connections.keys.toList()
-    }
-
-    inner class SshSessionHolder {
-        var client: SSHClient? = null
-        var session: Session? = null
-
-        fun close() {
-            try { session?.close() } catch (_: Exception) {}
-            try { client?.disconnect() } catch (_: Exception) {}
-            try { client?.close() } catch (_: Exception) {}
+    fun listFiles(connectionId: String, path: String, callback: (List<SftpFile>) -> Unit) {
+        val holder = holders[connectionId]
+        if (holder == null) {
+            callback(emptyList())
+            return
         }
+        scope.launch {
+            val files = runCatching {
+                val client = holder.client ?: return@runCatching emptyList<SftpFile>()
+                val sftp = client.newSFTPClient()
+                try {
+                    sftp.ls(path).map { info ->
+                        val attrs = info.attributes
+                        SftpFile(
+                            name = info.name,
+                            path = info.path,
+                            isDirectory = info.isDirectory,
+                            size = attrs.size,
+                            permissions = attrs.permissions?.joinToString(" ") { it.name } ?: "",
+                            modifiedAt = attrs.mtime * 1000L
+                        )
+                    }.sortedWith(
+                        compareByDescending<SftpFile> { it.isDirectory }.thenBy { it.name.lowercase() }
+                    )
+                } finally {
+                    runCatching { sftp.close() }
+                }
+            }.getOrNull() ?: emptyList()
+
+            withContext(Dispatchers.Main) { callback(files) }
+        }
+    }
+
+    // ------------------------------------------------------------------ port forwarding
+
+    fun addTunnel(connectionId: String, tunnel: Tunnel, callback: (Boolean) -> Unit) {
+        val holder = holders[connectionId]
+        if (holder == null) {
+            callback(false)
+            return
+        }
+        scope.launch {
+            val ok = runCatching {
+                val client = holder.client ?: return@runCatching false
+                val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
+                val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
+                val forwarder = client.newLocalPortForwarder(params, serverSocket)
+                // listen() blocks while accepting connections, so run it on its own daemon thread.
+                thread(name = "portpilot-tunnel-${tunnel.localPort}", isDaemon = true) {
+                    runCatching { forwarder.listen() }
+                }
+                holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket)
+                true
+            }.getOrDefault(false)
+
+            withContext(Dispatchers.Main) { callback(ok) }
+        }
+    }
+
+    fun removeTunnel(connectionId: String, tunnelId: String) {
+        holders[connectionId]?.activeTunnels?.remove(tunnelId)?.close()
     }
 }

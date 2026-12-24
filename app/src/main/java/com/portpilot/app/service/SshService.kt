@@ -1,48 +1,51 @@
 package com.portpilot.app.service
 
-import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import com.portpilot.app.MainActivity
 import com.portpilot.app.R
-import com.portpilot.app.data.ConnectionRepository
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
+/**
+ * Keeps SSH sessions (and any active tunnels) alive while Port Pilot is in the background.
+ */
 class SshService : Service() {
 
     private lateinit var connectionManager: SshConnectionManager
-    private var serviceJob: Job? = null
     private val notificationId = 1001
     private val channelId = "port_pilot_ssh"
 
     override fun onCreate() {
         super.onCreate()
-        connectionManager = SshConnectionManager(this)
+        connectionManager = SshConnectionManager.getInstance(this)
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        when (action) {
-            "START_FOREGROUND" -> startForegroundService()
-            "STOP_FOREGROUND" -> stopSelf()
+        when (intent?.action) {
+            ACTION_STOP_FOREGROUND -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            else -> startForegroundWithNotification()
         }
         return START_STICKY
     }
 
-    private fun startForegroundService() {
+    private fun startForegroundWithNotification() {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
-            this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            this,
+            0,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
         val notification = NotificationCompat.Builder(this, channelId)
@@ -52,37 +55,36 @@ class SshService : Service() {
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
 
         startForeground(notificationId, notification)
     }
 
     private fun createNotificationChannel() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            val channel = android.app.NotificationChannel(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
                 channelId,
                 getString(R.string.channel_ssh),
-                android.app.NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = getString(R.string.notification_channel_desc)
             }
-            val manager = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)
         }
     }
 
-    fun getConnectionManager(): SshConnectionManager {
-        return connectionManager
-    }
-
-    override fun onBind(intent: Intent): IBinder? {
-        return null
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         super.onDestroy()
-        serviceJob?.cancel()
         connectionManager.getConnectedConnectionIds().forEach { connectionManager.disconnect(it) }
-        stopForeground(true)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    companion object {
+        const val ACTION_START_FOREGROUND = "com.portpilot.app.action.START_FOREGROUND"
+        const val ACTION_STOP_FOREGROUND = "com.portpilot.app.action.STOP_FOREGROUND"
     }
 }

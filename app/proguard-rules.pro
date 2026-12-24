@@ -6,7 +6,6 @@
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
 # SSHJ library rules
--keep class com.hierynomus.sshj.** { *; }
 -keep class net.schmizz.sshj.** { *; }
 
 # BouncyCastle rules
