@@ -461,6 +461,11 @@ private fun ProviderDropdown(
 ) {
     var localExpanded by remember { mutableStateOf(expanded) }
 
+    // Keep localExpanded in sync with external expanded changes
+    LaunchedEffect(expanded) {
+        localExpanded = expanded
+    }
+
     Column {
         Surface(
             color = MaterialTheme.colorScheme.surface,
