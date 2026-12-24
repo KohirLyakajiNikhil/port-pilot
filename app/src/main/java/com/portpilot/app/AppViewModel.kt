@@ -13,16 +13,26 @@ import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.data.ServerStats
 import com.portpilot.app.data.SftpUiState
 import com.portpilot.app.data.Tunnel
+import com.portpilot.app.data.AiConfiguration
+import com.portpilot.app.data.AiMessage
+import com.portpilot.app.data.AiProposal
+import com.portpilot.app.data.AiSessionPolicy
+import com.portpilot.app.service.AiConfigurationRepository
+import com.portpilot.app.service.AiProviderFactory
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -62,6 +72,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _tunnelError = MutableStateFlow<String?>(null)
     val tunnelError: StateFlow<String?> = _tunnelError.asStateFlow()
 
+    // ------------------------------------------------------------------ AI assistant
+    private val aiClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val _aiConfiguration = MutableStateFlow(AiConfiguration())
+    val aiConfiguration: StateFlow<AiConfiguration> = _aiConfiguration.asStateFlow()
+
+    private val _aiMessages = MutableStateFlow<List<AiMessage>>(emptyList())
+    val aiMessages: StateFlow<List<AiMessage>> = _aiMessages.asStateFlow()
+
+    private val _aiLoading = MutableStateFlow(false)
+    val aiLoading: StateFlow<Boolean> = _aiLoading.asStateFlow()
+
+    private val _aiError = MutableStateFlow<String?>(null)
+    val aiError: StateFlow<String?> = _aiError.asStateFlow()
+
     private var statsJob: Job? = null
     private var statsInFlight = false
     private var sftpRequestId = 0L
@@ -69,7 +97,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         ConnectionRepository.initialize(application)
         HostKeyRepository.initialize(application)
+        AiConfigurationRepository.initialize(application)
         loadConnections()
+        loadAiConfiguration()
     }
 
     fun loadConnections() {
@@ -260,6 +290,185 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (lines.isEmpty()) return
         val cleaned = lines.map { it.take(MAX_TERMINAL_LINE_CHARS) }
         _terminalHistory.value = (_terminalHistory.value + cleaned).takeLast(MAX_TERMINAL_LINES)
+    }
+
+    // ------------------------------------------------------------------ AI assistant
+
+    private fun loadAiConfiguration() {
+        viewModelScope.launch {
+            try {
+                _aiConfiguration.value = AiConfigurationRepository.loadConfiguration()
+            } catch (_: Exception) {
+                // Keep defaults if storage fails.
+            }
+        }
+    }
+
+    fun saveAiConfiguration(config: AiConfiguration) {
+        viewModelScope.launch {
+            try {
+                AiConfigurationRepository.saveConfiguration(config)
+                _aiConfiguration.value = config
+                _aiError.value = null
+            } catch (e: Exception) {
+                _aiError.value = "Could not save AI settings: ${e.message ?: "storage error"}"
+            }
+        }
+    }
+
+    /**
+     * The effective policy for the current session. AI is a pure opt-in layer:
+     * when disabled or misconfigured, no provider is ever called.
+     */
+    fun aiSessionPolicy(): AiSessionPolicy {
+        val c = _aiConfiguration.value
+        return AiSessionPolicy(
+            enabled = c.enabled,
+            readOnly = c.readOnlyMode,
+            requireApproval = true, // always require explicit approval before executing
+            provider = c.provider,
+            model = c.model
+        )
+    }
+
+    fun isAiConfigured(): Boolean {
+        val c = _aiConfiguration.value
+        return c.enabled && c.apiKey.isNotBlank() && c.model.isNotBlank() &&
+            AiProviderFactory.forType(c.provider).isConfigurable(c)
+    }
+
+    fun clearAiMessages() {
+        _aiMessages.value = emptyList()
+        _aiError.value = null
+    }
+
+    fun appendAiUserMessage(text: String) {
+        _aiMessages.value = _aiMessages.value + AiMessage(AiMessage.AiRole.USER, text)
+    }
+
+    /**
+     * Sends a user message to the configured AI provider, with server context
+     * (hostname, stats, connected user) prepended as a system message so the
+     * assistant answers about *this* server. Never sends credentials.
+     */
+    fun sendAiMessage(text: String) {
+        val policy = aiSessionPolicy()
+        if (!policy.enabled) {
+            _aiError.value = "AI assistant is disabled. Enable it in Settings first."
+            return
+        }
+        if (!isAiConfigured()) {
+            _aiError.value = "AI assistant is not fully configured. Check Settings (provider, API key, model)."
+            return
+        }
+        val conn = _selectedConnection.value
+        val stats = _serverStats.value
+
+        val context = buildString {
+            append("You are assisting with an SSH session to ")
+            append(conn?.host ?: "unknown")
+            append(":${conn?.port ?: 0} as ${conn?.username ?: "unknown"}.\n")
+            if (stats != null) {
+                append("Current stats: CPU ${stats.cpuPercent.toInt()}%, RAM ${stats.ramUsedMB}/${stats.ramTotalMB} MB, ")
+                append("disk ${stats.diskUsedMB}/${stats.diskTotalMB} MB, load ${stats.loadAverage.joinToString(",")}.\n")
+            }
+            append("Read-only mode: ${policy.readOnly}. Require approval: ${policy.requireApproval}.\n")
+            append("Never suggest or run destructive commands without warning.\n")
+        }
+
+        val systemMsg = AiMessage(AiMessage.AiRole.SYSTEM, context)
+        val userMsg = AiMessage(AiMessage.AiRole.USER, text)
+        val history = _aiMessages.value.takeLast(20)
+        val messages = listOf(systemMsg) + history + listOf(userMsg)
+
+        _aiLoading.value = true
+        _aiError.value = null
+
+        viewModelScope.launch {
+            try {
+                val provider = AiProviderFactory.forType(policy.provider)
+                val proposal = provider.chat(
+                    config = _aiConfiguration.value,
+                    messages = messages,
+                    client = aiClient
+                )
+
+                withContext(Dispatchers.Main) {
+                    _aiLoading.value = false
+                    val assistantMsg = when (proposal) {
+                        is AiProposal.Command -> {
+                            val destructive = isDestructive(proposal.command)
+                            if (policy.readOnly && destructive) {
+                                AiMessage(
+                                    AiMessage.AiRole.ASSISTANT,
+                                    "I can't run that command in read-only mode: ${proposal.explanation}\n\n" +
+                                        "Disable read-only mode in AI settings to allow destructive commands, " +
+                                        "but I will still require your explicit approval before running anything.",
+                                    proposedCommand = proposal.command,
+                                    commandApproved = null
+                                )
+                            } else {
+                                AiMessage(
+                                    AiMessage.AiRole.ASSISTANT,
+                                    proposal.explanation,
+                                    proposedCommand = proposal.command,
+                                    commandApproved = null
+                                )
+                            }
+                        }
+                        is AiProposal.Text -> AiMessage(AiMessage.AiRole.ASSISTANT, proposal.text)
+                        is AiProposal.Error -> AiMessage(
+                            AiMessage.AiRole.ASSISTANT,
+                            "Assistant error: ${proposal.message}"
+                        )
+                    }
+                    _aiMessages.value = _aiMessages.value + assistantMsg
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _aiLoading.value = false
+                    _aiError.value = "Assistant request failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
+    /**
+     * Detects obviously destructive commands so we can warn before approval.
+     */
+    private fun isDestructive(command: String): Boolean {
+        val lower = command.lowercase()
+        return listOf(
+            "rm ", "rm -", "dd ", "mkfs", "shutdown", "reboot", "poweroff",
+            "systemctl stop", "systemctl disable", "chmod -R", "chown -R",
+            "docker rm", "docker rmi", "kubectl delete", "mkfs.", "> /dev/"
+        ).any { lower.contains(it) }
+    }
+
+    /**
+     * Executes a command the user explicitly approved through the assistant.
+     * Only reachable after the user taps "Run" on a proposed command.
+     */
+    fun runApprovedAiCommand(command: String) {
+        val conn = _selectedConnection.value ?: return
+        if (!connectionManager.isConnected(conn.id)) {
+            _aiError.value = "Not connected to a server."
+            return
+        }
+        appendAiUserMessage("(approved) $command")
+        executeCommand(command) { output ->
+            // Mark the last assistant message's proposed command as executed.
+            val messages = _aiMessages.value.toMutableList()
+            val lastIdx = messages.lastIndex
+            if (lastIdx >= 0) {
+                val last = messages[lastIdx]
+                if (last.proposedCommand != null) {
+                    messages[lastIdx] = last.copy(commandApproved = true, commandOutput = output)
+                }
+            }
+            _aiMessages.value = messages
+            appendTerminal(listOf("[AI] \$ $command", output))
+        }
     }
 
     fun refreshStats() {

@@ -23,8 +23,9 @@ import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.PendingHostKey
 
+
 enum class AppScreen {
-    Connections, Terminal, Stats, SFTP, Tunnels
+    Connections, Terminal, Stats, SFTP, Tunnels, Settings
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,6 +60,7 @@ fun AppRoot() {
                     AppScreen.Stats -> "Monitor"
                     AppScreen.SFTP -> "Files"
                     AppScreen.Tunnels -> "Tunnels"
+                    AppScreen.Settings -> "Settings"
                 },
                 connectedConnection = connectedConn,
                 onConnectionClick = {
@@ -148,6 +150,11 @@ fun AppRoot() {
                 AppScreen.Tunnels -> TunnelScreen(
                     connection = selectedConnection,
                     isConnected = viewModel.isConnected(selectedConnection?.id ?: ""),
+                    viewModel = viewModel,
+                    modifier = Modifier.padding(padding)
+                )
+
+                AppScreen.Settings -> SettingsScreen(
                     viewModel = viewModel,
                     modifier = Modifier.padding(padding)
                 )
@@ -345,6 +352,13 @@ fun PortPilotBottomNav(
             label = { NavLabel("Tunnels") },
             selected = selectedScreen == AppScreen.Tunnels,
             onClick = { onScreenClick(AppScreen.Tunnels) },
+            colors = itemColors
+        )
+        NavigationBarItem(
+            icon = { Icon(painter = painterResource(R.drawable.ic_settings), contentDescription = "Settings") },
+            label = { NavLabel("Settings") },
+            selected = selectedScreen == AppScreen.Settings,
+            onClick = { onScreenClick(AppScreen.Settings) },
             colors = itemColors
         )
     }
