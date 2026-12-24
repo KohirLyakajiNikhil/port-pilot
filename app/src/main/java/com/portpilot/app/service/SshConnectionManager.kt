@@ -4,26 +4,34 @@ import android.content.Context
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.ConnectionRepository
 import com.portpilot.app.data.ConnectionStatus
+import com.portpilot.app.data.HostKeyRepository
+import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.data.ServerStats
 import com.portpilot.app.data.SftpFile
 import com.portpilot.app.data.Tunnel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
 import net.schmizz.sshj.connection.channel.direct.Parameters
-import net.schmizz.sshj.transport.verification.PromiscuousVerifier
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
-import java.io.File
+import net.schmizz.sshj.userauth.password.PasswordUtils
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.coroutines.coroutineContext
 
 /**
  * Owns all live SSH sessions. A single instance is shared between the foreground
@@ -39,10 +47,15 @@ class SshConnectionManager private constructor(private val context: Context) {
             instance ?: synchronized(this) {
                 instance ?: SshConnectionManager(context.applicationContext).also { instance = it }
             }
+
+        private const val MAX_COMMAND_OUTPUT_CHARS = 256 * 1024
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val holders = ConcurrentHashMap<String, SessionHolder>()
+    private val connectJobs = ConcurrentHashMap<String, Job>()
+    private val connectingClients = ConcurrentHashMap<String, SSHClient>()
+    private val stateLock = Any()
 
     inner class SessionHolder {
         var client: SSHClient? = null
@@ -51,8 +64,7 @@ class SshConnectionManager private constructor(private val context: Context) {
         fun close() {
             activeTunnels.values.forEach { it.close() }
             activeTunnels.clear()
-            runCatching { client?.disconnect() }
-            runCatching { client?.close() }
+            client?.let(::closeClient)
             client = null
         }
     }
@@ -69,86 +81,156 @@ class SshConnectionManager private constructor(private val context: Context) {
 
     // ------------------------------------------------------------------ lifecycle
 
+    /**
+     * Starts a connection attempt. Any previous attempt/session for the same
+     * connection id is cancelled first, so disconnecting during a slow connect
+     * cannot later resurrect a stale session.
+     */
     fun connect(connection: Connection, callback: (ConnectionStatus) -> Unit) {
-        // Drop any previous session for this connection before reconnecting.
-        holders.remove(connection.id)?.close()
+        synchronized(stateLock) {
+            connectJobs.remove(connection.id)?.cancel()
+            connectingClients.remove(connection.id)?.let(::closeClient)
+            holders.remove(connection.id)?.close()
+        }
 
-        scope.launch {
-            val client = SSHClient()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                client.addHostKeyVerifier(PromiscuousVerifier())
-                client.connectTimeout = 15000
-                client.connect(connection.host, connection.port)
+                val status = performConnect(connection)
+                withContext(Dispatchers.Main) { callback(status) }
+            } catch (_: CancellationException) {
+                // Replaced by a newer attempt or explicitly disconnected. No stale callback.
+            }
+        }
+        connectJobs[connection.id] = job
+        job.invokeOnCompletion { connectJobs.remove(connection.id, job) }
+        job.start()
+    }
 
-                when (connection.authMethod) {
-                    Connection.AuthMethod.PASSWORD -> {
-                        client.authPassword(connection.username, connection.password ?: "")
-                    }
-                    Connection.AuthMethod.SSH_KEY -> {
-                        val provider = loadKeyProvider(client, connection)
-                        client.authPublickey(connection.username, provider)
-                    }
-                }
+    private suspend fun performConnect(connection: Connection): ConnectionStatus {
+        coroutineContext.ensureActive()
 
-                val holder = SessionHolder()
-                holder.client = client
-                holders[connection.id] = holder
-                runCatching { ConnectionRepository.setConnectionStatus(connection.id, true, "connected") }
-                withContext(Dispatchers.Main) {
-                    callback(ConnectionStatus(connection.id, true, "connected"))
+        when (val crypto = SshCrypto.ensureReady()) {
+            is SshCrypto.Status.Unavailable -> {
+                return failedStatus(connection, "SSH cryptography unavailable: ${crypto.reason}")
+            }
+            is SshCrypto.Status.Ready -> Unit
+        }
+
+        val knownKey = runCatching { HostKeyRepository.find(connection.host, connection.port) }.getOrNull()
+        val verifier = SshHostKeyVerifier(connection.id, knownKey)
+        val client = SSHClient()
+
+        synchronized(stateLock) {
+            if (coroutineContext[Job]?.isActive != true) throw CancellationException("Connection cancelled")
+            connectingClients[connection.id] = client
+        }
+
+        var keepOpen = false
+        try {
+            client.addHostKeyVerifier(verifier)
+            client.connectTimeout = connection.connectTimeoutSeconds.coerceIn(5, 120) * 1000
+            runCatching {
+                client.connection.keepAlive.keepAliveInterval = connection.keepAliveSeconds.coerceIn(0, 600)
+            }
+
+            client.connect(connection.host, connection.port)
+            coroutineContext.ensureActive()
+
+            when (connection.authMethod) {
+                Connection.AuthMethod.PASSWORD -> {
+                    client.authPassword(connection.username, connection.password ?: "")
                 }
-            } catch (e: Exception) {
-                runCatching { client.disconnect() }
-                runCatching { client.close() }
-                runCatching { ConnectionRepository.setConnectionStatus(connection.id, false, "error") }
-                withContext(Dispatchers.Main) {
-                    callback(
-                        ConnectionStatus(
-                            connectionId = connection.id,
-                            isConnected = false,
-                            status = "error",
-                            errorMessage = e.message ?: "Connection failed"
-                        )
-                    )
+                Connection.AuthMethod.SSH_KEY -> {
+                    val provider = loadKeyProvider(client, connection)
+                    client.authPublickey(connection.username, provider)
                 }
             }
+            coroutineContext.ensureActive()
+
+            val holder = SessionHolder()
+            holder.client = client
+            val stored = synchronized(stateLock) {
+                if (coroutineContext[Job]?.isActive == true && connectingClients[connection.id] === client) {
+                    holders[connection.id] = holder
+                    connectingClients.remove(connection.id)
+                    keepOpen = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!stored) throw CancellationException("Connection cancelled")
+
+            runCatching { ConnectionRepository.setConnectionStatus(connection.id, true) }
+            return ConnectionStatus(connection.id, true, "connected")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val rejectedHostKey = verifier.rejection
+            if (rejectedHostKey != null) {
+                ConnectionRepository.setConnectionStatus(connection.id, false)
+                return ConnectionStatus(
+                    connectionId = connection.id,
+                    isConnected = false,
+                    status = "host_key_unverified",
+                    errorMessage = hostKeyMessage(rejectedHostKey),
+                    pendingHostKey = rejectedHostKey
+                )
+            }
+
+            ConnectionRepository.setConnectionStatus(connection.id, false)
+            return failedStatus(connection, e.message?.takeIf { it.isNotBlank() } ?: "Connection failed")
+        } finally {
+            connectingClients.remove(connection.id, client)
+            if (!keepOpen) closeClient(client)
         }
     }
 
+    private suspend fun failedStatus(connection: Connection, message: String): ConnectionStatus {
+        ConnectionRepository.setConnectionStatus(connection.id, false)
+        return ConnectionStatus(connection.id, false, "error", message)
+    }
+
+    private fun hostKeyMessage(pending: PendingHostKey): String =
+        if (pending.isChanged) {
+            "Server host key has changed for ${pending.host}:${pending.port}"
+        } else {
+            "Server host key for ${pending.host}:${pending.port} is not trusted yet"
+        }
+
     fun disconnect(connectionId: String) {
-        holders.remove(connectionId)?.close()
+        synchronized(stateLock) {
+            connectJobs.remove(connectionId)?.cancel()
+            connectingClients.remove(connectionId)?.let(::closeClient)
+            holders.remove(connectionId)?.close()
+        }
     }
 
     fun isConnected(connectionId: String): Boolean = holders.containsKey(connectionId)
 
     fun getConnectedConnectionIds(): List<String> = holders.keys.toList()
 
-    private fun loadKeyProvider(client: SSHClient, connection: Connection): KeyProvider {
-        val passphrase = connection.keyPassphrase
-        val keyText = connection.privateKey?.takeIf { it.isNotBlank() }
+    private fun closeClient(client: SSHClient) {
+        runCatching { client.disconnect() }
+        runCatching { client.close() }
+    }
 
+    private fun loadKeyProvider(client: SSHClient, connection: Connection): KeyProvider {
+        val passwordFinder = connection.keyPassphrase
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { PasswordUtils.createOneOff(it.toCharArray()) }
+
+        // Load pasted key material directly from memory. No temporary private-key
+        // file is written to cache or external storage anymore.
+        val keyText = connection.privateKey?.takeIf { it.isNotBlank() }
         if (keyText != null) {
             val normalized = if (keyText.endsWith("\n")) keyText else "$keyText\n"
-            val tmp = File.createTempFile("portpilot_key_", ".pem", context.cacheDir)
-            tmp.writeText(normalized)
-            tmp.deleteOnExit()
-            return if (passphrase.isNullOrBlank()) {
-                client.loadKeys(tmp.absolutePath)
-            } else {
-                client.loadKeys(tmp.absolutePath, passphrase)
-            }
+            return client.loadKeys(normalized, null, passwordFinder)
         }
 
-        val path = connection.keyFilePath
-        if (!path.isNullOrBlank()) {
-            return if (passphrase.isNullOrBlank()) {
-                client.loadKeys(path)
-            } else {
-                client.loadKeys(path, passphrase)
-            }
-        }
-
-        throw IllegalStateException("No private key provided")
+        val path = connection.keyFilePath?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("No private key provided")
+        return client.loadKeys(path, passwordFinder)
     }
 
     // ------------------------------------------------------------------ commands
@@ -171,13 +253,26 @@ class SshConnectionManager private constructor(private val context: Context) {
         val session = client.startSession()
         try {
             val cmd = session.exec(command)
-            // Wait for the remote command to finish (or time out) before draining output.
+
+            // Drain stdout and stderr concurrently while the command runs. Waiting
+            // before reading can deadlock when a chatty command fills a pipe buffer.
+            val stdout = AtomicReference("")
+            val stderr = AtomicReference("")
+            val outReader = thread(isDaemon = true, name = "portpilot-stdout") {
+                stdout.set(readLimited(cmd.inputStream))
+            }
+            val errReader = thread(isDaemon = true, name = "portpilot-stderr") {
+                stderr.set(readLimited(cmd.errorStream))
+            }
+
             cmd.join(timeoutSeconds, TimeUnit.SECONDS)
             val timedOut = cmd.isOpen
             if (timedOut) runCatching { cmd.close() }
 
-            val out = cmd.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            val err = cmd.errorStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            runCatching { outReader.join(2000) }
+            runCatching { errReader.join(2000) }
+            val out = stdout.get()
+            val err = stderr.get()
 
             if (timedOut) {
                 val partial = listOf(out, err).filter { it.isNotBlank() }.joinToString("\n").trim()
@@ -193,6 +288,32 @@ class SshConnectionManager private constructor(private val context: Context) {
         } finally {
             runCatching { session.close() }
         }
+    }
+
+    private fun readLimited(stream: InputStream): String {
+        val builder = StringBuilder()
+        var truncated = false
+        try {
+            stream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                val buffer = CharArray(4096)
+                while (true) {
+                    val read = reader.read(buffer)
+                    if (read < 0) break
+                    val remaining = MAX_COMMAND_OUTPUT_CHARS - builder.length
+                    if (remaining > 0) {
+                        val take = minOf(read, remaining)
+                        builder.append(buffer, 0, take)
+                        if (take < read) truncated = true
+                    } else {
+                        truncated = true
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Stream closed on timeout/cancellation; keep whatever was captured.
+        }
+        if (truncated) builder.append("\n[output truncated]")
+        return builder.toString()
     }
 
     // ------------------------------------------------------------------ server stats
@@ -291,36 +412,40 @@ class SshConnectionManager private constructor(private val context: Context) {
 
     // ------------------------------------------------------------------ SFTP
 
-    fun listFiles(connectionId: String, path: String, callback: (List<SftpFile>) -> Unit) {
+    fun listFiles(connectionId: String, path: String, callback: (Result<List<SftpFile>>) -> Unit) {
         val holder = holders[connectionId]
         if (holder == null) {
-            callback(emptyList())
+            callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
         scope.launch {
-            val files = runCatching {
-                val client = holder.client ?: return@runCatching emptyList<SftpFile>()
+            val result = runCatching {
+                val client = holder.client ?: throw IllegalStateException("Not connected")
                 val sftp = client.newSFTPClient()
                 try {
-                    sftp.ls(path).map { info ->
-                        val attrs = info.attributes
-                        SftpFile(
-                            name = info.name,
-                            path = info.path,
-                            isDirectory = info.isDirectory,
-                            size = attrs.size,
-                            permissions = attrs.permissions?.joinToString(" ") { it.name } ?: "",
-                            modifiedAt = attrs.mtime * 1000L
+                    sftp.ls(path)
+                        .asSequence()
+                        .filter { it.name != "." && it.name != ".." }
+                        .map { info ->
+                            val attrs = info.attributes
+                            SftpFile(
+                                name = info.name,
+                                path = info.path,
+                                isDirectory = info.isDirectory,
+                                size = attrs.size,
+                                permissions = attrs.permissions?.joinToString(" ") { it.name } ?: "",
+                                modifiedAt = attrs.mtime * 1000L
+                            )
+                        }
+                        .sortedWith(
+                            compareByDescending<SftpFile> { it.isDirectory }.thenBy { it.name.lowercase() }
                         )
-                    }.sortedWith(
-                        compareByDescending<SftpFile> { it.isDirectory }.thenBy { it.name.lowercase() }
-                    )
+                        .toList()
                 } finally {
                     runCatching { sftp.close() }
                 }
-            }.getOrNull() ?: emptyList()
-
-            withContext(Dispatchers.Main) { callback(files) }
+            }
+            withContext(Dispatchers.Main) { callback(result) }
         }
     }
 

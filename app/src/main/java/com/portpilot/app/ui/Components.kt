@@ -23,6 +23,10 @@ import com.portpilot.app.data.Connection
 @Composable
 fun ConnectionForm(
     connection: Connection,
+    isEditing: Boolean,
+    existingCredentialAvailable: Boolean,
+    connectTimeout: String,
+    keepAlive: String,
     onNameChange: (String) -> Unit,
     onHostChange: (String) -> Unit,
     onPortChange: (String) -> Unit,
@@ -31,9 +35,13 @@ fun ConnectionForm(
     onPrivateKeyChange: (String) -> Unit,
     onKeyPassphraseChange: (String) -> Unit,
     onAuthMethodChange: (Connection.AuthMethod) -> Unit,
+    onConnectTimeoutChange: (String) -> Unit,
+    onKeepAliveChange: (String) -> Unit,
     onBrowseKey: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showAdvanced by remember { mutableStateOf(false) }
+
     Column(modifier = modifier) {
         OutlinedTextField(
             value = connection.name,
@@ -106,7 +114,11 @@ fun ConnectionForm(
                     value = connection.password ?: "",
                     onValueChange = onPasswordChange,
                     label = "Password",
-                    placeholder = "Enter your password"
+                    placeholder = if (isEditing && existingCredentialAvailable) {
+                        "Leave blank to keep the saved password"
+                    } else {
+                        "Enter your password"
+                    }
                 )
             }
 
@@ -116,7 +128,15 @@ fun ConnectionForm(
                         value = connection.privateKey ?: "",
                         onValueChange = onPrivateKeyChange,
                         label = { Text("Private Key") },
-                        placeholder = { Text("Paste your private key (OpenSSH format)") },
+                        placeholder = {
+                            Text(
+                                if (isEditing && existingCredentialAvailable) {
+                                    "Leave blank to keep the saved private key"
+                                } else {
+                                    "Paste your private key (OpenSSH format)"
+                                }
+                            )
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 120.dp),
@@ -143,9 +163,41 @@ fun ConnectionForm(
                         value = connection.keyPassphrase ?: "",
                         onValueChange = onKeyPassphraseChange,
                         label = "Key Passphrase (optional)",
-                        placeholder = "Enter passphrase if your key is encrypted"
+                        placeholder = if (isEditing && (connection.privateKey ?: "").isBlank()) {
+                            "Leave blank to keep the saved passphrase"
+                        } else {
+                            "Enter passphrase if your key is encrypted"
+                        }
                     )
                 }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            Text(if (showAdvanced) "Hide advanced options" else "Advanced options")
+        }
+
+        if (showAdvanced) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = connectTimeout,
+                    onValueChange = onConnectTimeoutChange,
+                    label = { Text("Connect timeout (s)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { Text("5-120 seconds") },
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = keepAlive,
+                    onValueChange = onKeepAliveChange,
+                    label = { Text("Keepalive (s)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { Text("0 disables") },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }

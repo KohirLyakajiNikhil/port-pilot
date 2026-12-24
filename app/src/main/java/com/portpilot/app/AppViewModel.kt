@@ -7,8 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.ConnectionRepository
 import com.portpilot.app.data.ConnectionStatus
+import com.portpilot.app.data.HostKeyRecord
+import com.portpilot.app.data.HostKeyRepository
+import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.data.ServerStats
-import com.portpilot.app.data.SftpFile
+import com.portpilot.app.data.SftpUiState
 import com.portpilot.app.data.Tunnel
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
@@ -38,6 +41,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _status = MutableStateFlow<ConnectionStatus?>(null)
     val status: StateFlow<ConnectionStatus?> = _status.asStateFlow()
 
+    private val _pendingHostKey = MutableStateFlow<PendingHostKey?>(null)
+    val pendingHostKey: StateFlow<PendingHostKey?> = _pendingHostKey.asStateFlow()
+
     private val _serverStats = MutableStateFlow<ServerStats?>(null)
     val serverStats: StateFlow<ServerStats?> = _serverStats.asStateFlow()
 
@@ -47,17 +53,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _terminalHistory = MutableStateFlow<List<String>>(emptyList())
     val terminalHistory: StateFlow<List<String>> = _terminalHistory.asStateFlow()
 
-    private val _sftpFiles = MutableStateFlow<List<SftpFile>>(emptyList())
-    val sftpFiles: StateFlow<List<SftpFile>> = _sftpFiles.asStateFlow()
+    private val _sftpState = MutableStateFlow(SftpUiState())
+    val sftpState: StateFlow<SftpUiState> = _sftpState.asStateFlow()
 
     private val _tunnels = MutableStateFlow<List<Tunnel>>(emptyList())
     val tunnels: StateFlow<List<Tunnel>> = _tunnels.asStateFlow()
 
+    private val _tunnelError = MutableStateFlow<String?>(null)
+    val tunnelError: StateFlow<String?> = _tunnelError.asStateFlow()
+
     private var statsJob: Job? = null
     private var statsInFlight = false
+    private var sftpRequestId = 0L
 
     init {
         ConnectionRepository.initialize(application)
+        HostKeyRepository.initialize(application)
         loadConnections()
     }
 
@@ -90,7 +101,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveConnection(connection: Connection) {
         viewModelScope.launch {
-            ConnectionRepository.saveConnection(connection)
+            val existing = _connections.value.firstOrNull { it.id == connection.id }
+            val toSave = if (existing != null) connection.copy(isConnected = false) else connection
+            try {
+                if (existing != null) {
+                    // Editing host/user/credentials invalidates any live session for it.
+                    connectionManager.disconnect(toSave.id)
+                    ConnectionRepository.saveConnection(toSave)
+                    if (_selectedConnection.value?.id == toSave.id) {
+                        _selectedConnection.value = toSave
+                        _status.value = null
+                        _pendingHostKey.value = null
+                        stopStatsMonitoring()
+                        resetSftpState()
+                        _tunnels.value = emptyList()
+                        _tunnelError.value = null
+                        appendTerminal(listOf("", "— Connection details updated. Reconnect to apply them —"))
+                    }
+                } else {
+                    ConnectionRepository.saveConnection(toSave)
+                }
+            } catch (e: Exception) {
+                _status.value = ConnectionStatus(
+                    connectionId = toSave.id,
+                    isConnected = false,
+                    status = "error",
+                    errorMessage = "Could not save connection: ${e.message ?: "storage error"}"
+                )
+            }
             loadConnections()
         }
     }
@@ -99,12 +137,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             connectionManager.disconnect(id)
             ConnectionRepository.deleteConnection(id)
+            if (_pendingHostKey.value?.connectionId == id) _pendingHostKey.value = null
             if (_selectedConnection.value?.id == id) {
                 _selectedConnection.value = null
                 _status.value = null
                 stopStatsMonitoring()
-                _sftpFiles.value = emptyList()
+                resetSftpState()
                 _tunnels.value = emptyList()
+                _tunnelError.value = null
                 _terminalHistory.value = emptyList()
             }
             loadConnections()
@@ -112,18 +152,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectConnection(connection: Connection) {
+        val changed = _selectedConnection.value?.id != connection.id
+        if (changed) {
+            resetSftpState()
+            _tunnelError.value = null
+        }
         _selectedConnection.value = connection
         viewModelScope.launch { ConnectionRepository.setLastActive(connection.id) }
     }
 
     fun connect(connection: Connection) {
+        _pendingHostKey.value = null
         _selectedConnection.value = connection
         _status.value = ConnectionStatus(connection.id, false, "connecting")
         _serverStats.value = null
         _cpuHistory.value = emptyList()
+        _tunnelError.value = null
+        _tunnels.value = emptyList()
+        resetSftpState()
         startForegroundService()
         connectionManager.connect(connection) { status ->
             _status.value = status
+            if (status.pendingHostKey != null) {
+                _pendingHostKey.value = status.pendingHostKey
+            }
             loadConnections()
             if (status.isConnected) {
                 _terminalHistory.value = listOf(
@@ -131,25 +183,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 startStatsMonitoring(connection.id)
             } else {
-                _terminalHistory.value = _terminalHistory.value + listOf(
-                    "— Connection failed: ${status.errorMessage ?: "unknown error"} —"
-                )
-                stopStatsMonitoring()
+                appendTerminal(listOf("— Connection failed: ${status.errorMessage ?: "unknown error"} —"))
+                if (_selectedConnection.value?.id == connection.id) {
+                    stopStatsMonitoring()
+                }
+                if (status.pendingHostKey != null) resetSftpState()
             }
         }
+    }
+
+    fun trustPendingHostKey() {
+        val pending = _pendingHostKey.value ?: return
+        _pendingHostKey.value = null
+        viewModelScope.launch {
+            val saved = runCatching {
+                HostKeyRepository.save(
+                    HostKeyRecord(
+                        host = pending.host,
+                        port = pending.port,
+                        keyType = pending.keyType,
+                        fingerprint = pending.fingerprint
+                    )
+                )
+            }.isSuccess
+            if (!saved) {
+                _status.value = ConnectionStatus(
+                    connectionId = pending.connectionId,
+                    isConnected = false,
+                    status = "error",
+                    errorMessage = "Could not save the server host key"
+                )
+                return@launch
+            }
+            val connection = _connections.value.firstOrNull { it.id == pending.connectionId }
+                ?: _selectedConnection.value?.takeIf { it.id == pending.connectionId }
+            if (connection != null) connect(connection)
+        }
+    }
+
+    fun dismissPendingHostKey() {
+        _pendingHostKey.value = null
     }
 
     fun disconnect(connectionId: String? = null) {
         val id = connectionId ?: _selectedConnection.value?.id ?: return
         connectionManager.disconnect(id)
+        if (_pendingHostKey.value?.connectionId == id) _pendingHostKey.value = null
         viewModelScope.launch {
-            runCatching { ConnectionRepository.setConnectionStatus(id, false, "disconnected") }
+            runCatching { ConnectionRepository.setConnectionStatus(id, false) }
             if (_selectedConnection.value?.id == id) {
                 _status.value = ConnectionStatus(id, false, "disconnected")
                 stopStatsMonitoring()
-                _sftpFiles.value = emptyList()
+                resetSftpState()
                 _tunnels.value = emptyList()
-                _terminalHistory.value = _terminalHistory.value + listOf("", "— Disconnected —")
+                _tunnelError.value = null
+                appendTerminal(listOf("", "— Disconnected —"))
             }
             loadConnections()
         }
@@ -157,9 +245,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun executeCommand(command: String, callback: (String) -> Unit = {}) {
         val conn = _selectedConnection.value ?: return
-        _terminalHistory.value = _terminalHistory.value + ("\$ $command")
+        appendTerminal(listOf("\$ $command"))
         connectionManager.executeCommand(conn.id, command) { output ->
-            _terminalHistory.value = _terminalHistory.value + output.lines()
+            appendTerminal(output.lines())
             callback(output)
         }
     }
@@ -168,18 +256,70 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _terminalHistory.value = emptyList()
     }
 
+    private fun appendTerminal(lines: List<String>) {
+        if (lines.isEmpty()) return
+        val cleaned = lines.map { it.take(MAX_TERMINAL_LINE_CHARS) }
+        _terminalHistory.value = (_terminalHistory.value + cleaned).takeLast(MAX_TERMINAL_LINES)
+    }
+
     fun refreshStats() {
         val conn = _selectedConnection.value ?: return
         fetchStats(conn.id)
     }
 
+    // ------------------------------------------------------------------ SFTP
+
     fun refreshSftp(path: String) {
-        val conn = _selectedConnection.value ?: return
-        connectionManager.listFiles(conn.id, path) { files -> _sftpFiles.value = files }
+        val normalized = normalizeSftpPath(path)
+        val conn = _selectedConnection.value
+        val requestId = ++sftpRequestId
+
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            _sftpState.value = SftpUiState(path = normalized, error = "Not connected")
+            return
+        }
+
+        _sftpState.value = SftpUiState(path = normalized, isLoading = true)
+        connectionManager.listFiles(conn.id, normalized) { result ->
+            if (requestId != sftpRequestId) return@listFiles
+            _sftpState.value = result.fold(
+                onSuccess = { files ->
+                    SftpUiState(path = normalized, files = files, isLoading = false)
+                },
+                onFailure = { error ->
+                    SftpUiState(
+                        path = normalized,
+                        isLoading = false,
+                        error = error.message?.takeIf { it.isNotBlank() } ?: "Could not list files"
+                    )
+                }
+            )
+        }
     }
+
+    private fun resetSftpState() {
+        sftpRequestId++
+        _sftpState.value = SftpUiState()
+    }
+
+    private fun normalizeSftpPath(path: String): String {
+        var normalized = path.trim().ifBlank { "/" }
+        if (!normalized.startsWith("/")) normalized = "/$normalized"
+        while (normalized.length > 1 && normalized.endsWith("/")) {
+            normalized = normalized.dropLast(1)
+        }
+        return normalized
+    }
+
+    // ------------------------------------------------------------------ tunnels
 
     fun addTunnel(localPort: Int, remoteHost: String, remotePort: Int) {
         val conn = _selectedConnection.value ?: return
+        if (_tunnels.value.any { it.localPort == localPort && it.isActive }) {
+            _tunnelError.value = "Local port $localPort is already used by another tunnel"
+            return
+        }
+        _tunnelError.value = null
         val tunnel = Tunnel(
             id = UUID.randomUUID().toString(),
             localPort = localPort,
@@ -190,6 +330,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         connectionManager.addTunnel(conn.id, tunnel) { ok ->
             if (ok) {
                 _tunnels.value = _tunnels.value + tunnel.copy(isActive = true)
+                _tunnelError.value = null
+            } else {
+                _tunnelError.value = "Could not open local port $localPort on this device"
             }
         }
     }
@@ -198,12 +341,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val conn = _selectedConnection.value
         if (conn != null) connectionManager.removeTunnel(conn.id, id)
         _tunnels.value = _tunnels.value.filterNot { it.id == id }
+        _tunnelError.value = null
     }
 
     fun isConnected(connectionId: String): Boolean {
         if (connectionId.isBlank()) return false
         return connectionManager.isConnected(connectionId)
     }
+
+    // ------------------------------------------------------------------ monitoring
 
     private fun fetchStats(connectionId: String) {
         if (statsInFlight) return
@@ -219,7 +365,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun ensureStatsMonitoring(connectionId: String) {
         if (statsJob?.isActive == true) return
-        refreshSftp("/")
+        refreshSftp(_sftpState.value.path)
         statsJob = viewModelScope.launch {
             while (isActive) {
                 fetchStats(connectionId)
@@ -230,6 +376,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startStatsMonitoring(connectionId: String) {
         stopStatsMonitoring()
+        _cpuHistory.value = emptyList()
         _tunnels.value = emptyList()
         ensureStatsMonitoring(connectionId)
     }
@@ -254,5 +401,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         statsJob?.cancel()
         statsJob = null
+    }
+
+    companion object {
+        private const val MAX_TERMINAL_LINES = 2000
+        private const val MAX_TERMINAL_LINE_CHARS = 4000
     }
 }

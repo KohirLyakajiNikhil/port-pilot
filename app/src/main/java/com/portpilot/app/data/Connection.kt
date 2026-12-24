@@ -13,16 +13,30 @@ data class Connection(
     val keyPassphrase: String? = null,
     val isConnected: Boolean = false,
     val lastConnected: Long = 0,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val connectTimeoutSeconds: Int = 15,
+    val keepAliveSeconds: Int = 30
 ) {
     enum class AuthMethod { PASSWORD, SSH_KEY }
+}
+
+data class PendingHostKey(
+    val connectionId: String,
+    val host: String,
+    val port: Int,
+    val keyType: String,
+    val fingerprint: String,
+    val knownFingerprint: String? = null
+) {
+    val isChanged: Boolean get() = knownFingerprint != null
 }
 
 data class ConnectionStatus(
     val connectionId: String,
     val isConnected: Boolean,
     val status: String,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val pendingHostKey: PendingHostKey? = null
 )
 
 data class ServerStats(
@@ -53,6 +67,13 @@ data class SftpFile(
     val owner: String = "",
     val group: String = "",
     val modifiedAt: Long = 0
+)
+
+data class SftpUiState(
+    val path: String = "/",
+    val files: List<SftpFile> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null
 )
 
 data class Tunnel(

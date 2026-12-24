@@ -25,6 +25,7 @@ fun TunnelScreen(
     modifier: Modifier = Modifier
 ) {
     val tunnels by viewModel.tunnels.collectAsState()
+    val tunnelError by viewModel.tunnelError.collectAsState()
     var localPort by remember { mutableStateOf("") }
     var remoteHost by remember { mutableStateOf("localhost") }
     var remotePort by remember { mutableStateOf("8080") }
@@ -137,6 +138,14 @@ fun TunnelScreen(
                             ) {
                                 Text("Add Tunnel")
                             }
+                        }
+                        if (tunnelError != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = tunnelError ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
                         }
                     }
                 }
