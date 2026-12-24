@@ -1,24 +1,28 @@
 package com.portpilot.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.AiProviderType
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: AppViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenChat: () -> Unit = {}
 ) {
     val config by viewModel.aiConfiguration.collectAsState()
     val isLoading by viewModel.aiLoading.collectAsState()
@@ -30,6 +34,39 @@ fun SettingsScreen(
     var baseUrl by remember(config.baseUrl) { mutableStateOf(config.baseUrl) }
     var apiKey by remember(config.apiKey) { mutableStateOf(config.apiKey) }
     var readOnly by remember(config.readOnlyMode) { mutableStateOf(config.readOnlyMode) }
+
+    // Expand/collapse the provider dropdown.
+    var providerDropdownExpanded by remember { mutableStateOf(false) }
+    // Expand/collapse the advanced section.
+    var advancedExpanded by remember { mutableStateOf(false) }
+
+    // Default base URL per provider.
+    val defaultBaseUrl: String = when (provider) {
+        AiProviderType.OPENAI -> "https://api.openai.com"
+        AiProviderType.GEMINI -> "https://generativelanguage.googleapis.com"
+        AiProviderType.CLAUDE -> "https://api.anthropic.com"
+        AiProviderType.NVIDIA -> "https://integrate.api.nvidia.com"
+    }
+
+    // Default model per provider (used as placeholder when no custom model set).
+    val defaultModel: String = when (provider) {
+        AiProviderType.OPENAI -> "gpt-4o-mini"
+        AiProviderType.GEMINI -> "gemini-1.5-pro"
+        AiProviderType.CLAUDE -> "claude-3-5-sonnet-20241022"
+        AiProviderType.NVIDIA -> "meta/llama-3.1-405b-instruct"
+    }
+
+    // Pre-fill base URL if it's blank or matches an old provider default.
+    val knownDefaults = listOf(
+        "https://api.openai.com",
+        "https://generativelanguage.googleapis.com",
+        "https://api.anthropic.com",
+        "https://integrate.api.nvidia.com"
+    )
+    val effectiveBaseUrl = if (baseUrl.isBlank() || baseUrl in knownDefaults) defaultBaseUrl else baseUrl
+
+    // Pre-fill model if blank.
+    val effectiveModel = if (model.isBlank()) defaultModel else model
 
     Column(
         modifier = modifier
@@ -91,12 +128,19 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(24.dp))
 
-                // Provider
+                // Provider (dropdown)
                 FieldLabel("Provider")
                 Spacer(modifier = Modifier.height(8.dp))
-                ProviderSelector(
+                ProviderDropdown(
                     selected = provider,
-                    onSelect = { provider = it }
+                    expanded = providerDropdownExpanded,
+                    onSelect = { newProvider ->
+                        provider = newProvider
+                        providerDropdownExpanded = false
+                        baseUrl = defaultBaseUrl
+                        model = defaultModel
+                    },
+                    onToggle = { providerDropdownExpanded = it }
                 )
                 Spacer(modifier = Modifier.height(24.dp))
 
@@ -104,25 +148,18 @@ fun SettingsScreen(
                 FieldLabel("Model")
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = model,
+                    value = effectiveModel,
                     onValueChange = { model = it },
                     label = { Text("Model name") },
-                    placeholder = { Text("e.g. gpt-4o-mini") },
+                    placeholder = { Text("Default: $defaultModel") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // Base URL
-                FieldLabel("Base URL")
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text("API base URL") },
-                    placeholder = { Text(provider.host) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = "Example: gpt-4o-mini, claude-3-5-sonnet-20241022, gemini-1.5-pro",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                 )
                 Spacer(modifier = Modifier.height(24.dp))
 
@@ -167,6 +204,18 @@ fun SettingsScreen(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // ===== Advanced =====
+        AdvancedSection(
+            expanded = advancedExpanded,
+            onToggle = { advancedExpanded = it },
+            provider = provider,
+            baseUrl = baseUrl,
+            defaultBaseUrl = defaultBaseUrl,
+            onBaseUrlChange = { baseUrl = it }
+        )
 
         Spacer(modifier = Modifier.height(32.dp))
 
@@ -225,14 +274,52 @@ fun SettingsScreen(
             apiKey != config.apiKey ||
             readOnly != config.readOnlyMode
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    viewModel.saveAiConfiguration(
+                        config.copy(
+                            enabled = enabled,
+                            provider = provider,
+                            model = if (model.isBlank()) defaultModel else model,
+                            baseUrl = if (baseUrl.isBlank()) defaultBaseUrl else baseUrl,
+                            apiKey = if (apiKey.isNotBlank()) apiKey else config.apiKey,
+                            readOnlyMode = readOnly
+                        )
+                    )
+                },
+                enabled = apiKey.isNotBlank() && !isLoading,
+                modifier = Modifier.weight(1f)
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                } else {
+                    Text("Save & Test")
+                }
+            }
+            Button(
+                onClick = {
+                    onOpenChat()
+                },
+                enabled = viewModel.isAiConfigured() && !isLoading,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Open Chat")
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+
         Button(
             onClick = {
                 viewModel.saveAiConfiguration(
                     config.copy(
                         enabled = enabled,
                         provider = provider,
-                        model = model,
-                        baseUrl = baseUrl,
+                        model = if (model.isBlank()) defaultModel else model,
+                        baseUrl = if (baseUrl.isBlank()) defaultBaseUrl else baseUrl,
                         apiKey = if (apiKey.isNotBlank()) apiKey else config.apiKey,
                         readOnlyMode = readOnly
                     )
@@ -257,6 +344,74 @@ fun SettingsScreen(
             readOnly = config.readOnlyMode
         }) {
             Text("Discard")
+        }
+    }
+}
+
+@Composable
+private fun AdvancedSection(
+    expanded: Boolean,
+    onToggle: (Boolean) -> Unit,
+    provider: AiProviderType,
+    baseUrl: String,
+    defaultBaseUrl: String,
+    onBaseUrlChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        // Toggle header
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggle(!expanded) }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Advanced",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Icon(
+                    painter = painterResource(
+                        if (expanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
+                    ),
+                    contentDescription = "Toggle advanced options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
+            ) {
+                FieldLabel("Base URL")
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { onBaseUrlChange(it) },
+                    label = { Text("API base URL") },
+                    placeholder = { Text(defaultBaseUrl) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Endpoint for ${provider.label}'s chat API",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                )
+            }
         }
     }
 }
@@ -321,53 +476,83 @@ private fun SafetyItem(
 }
 
 @Composable
-private fun ProviderSelector(
+private fun ProviderDropdown(
     selected: AiProviderType,
-    onSelect: (AiProviderType) -> Unit
+    expanded: Boolean,
+    onSelect: (AiProviderType) -> Unit,
+    onToggle: (Boolean) -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        AiProviderType.values().forEach { type ->
-            val isSelected = selected == type
-            val surfaceColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-            val contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-            Surface(
-                color = surfaceColor,
-                contentColor = contentColor,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(onClick = { onSelect(type) })
-                    .padding(12.dp)
+    var localExpanded by remember { mutableStateOf(expanded) }
+
+    Column {
+        // Selected item display (clickable to toggle)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { localExpanded = !localExpanded; onToggle(!localExpanded) }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                Text(
+                    text = selected.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Icon(
+                    painter = painterResource(
+                        if (localExpanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
+                    ),
+                    contentDescription = "Toggle provider dropdown",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Dropdown list
+        if (localExpanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
+            ) {
+                AiProviderType.values().forEach { type ->
+                    val isSelected = type == selected
+                    Surface(
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Unspecified,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                localExpanded = false
+                                onToggle(false)
+                                onSelect(type)
+                            },
+                        shape = MaterialTheme.shapes.medium
                     ) {
-                        Text(
-                            text = type.label,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
-                            ),
-                            color = contentColor
-                        )
-                        if (isSelected) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_check_circle),
-                                contentDescription = "Selected",
-                                tint = MaterialTheme.colorScheme.primary
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = type.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
+                            if (isSelected) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_check_circle),
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = type.host,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = contentColor.copy(alpha = 0.7f)
-                    )
                 }
             }
         }

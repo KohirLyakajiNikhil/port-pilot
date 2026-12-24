@@ -324,7 +324,9 @@ class SshConnectionManager private constructor(private val context: Context) {
         val client = holder.client ?: throw IllegalStateException("No client")
         val session = client.startSession()
         try {
-            val cmd = session.exec(command)
+            // Set TERM so commands like `clear`, `tput`, `less` work correctly.
+            val termCommand = "export TERM=xterm-256color; $command"
+            val cmd = session.exec(termCommand)
 
             // Drain stdout and stderr concurrently while the command runs. Waiting
             // before reading can deadlock when a chatty command fills a pipe buffer.

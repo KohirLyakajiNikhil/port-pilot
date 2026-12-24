@@ -22,10 +22,9 @@ import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.PendingHostKey
-
-
+import com.portpilot.app.ui.AiChatScreen
 enum class AppScreen {
-    Connections, Terminal, Stats, SFTP, Tunnels, Settings
+    Connections, Terminal, Stats, SFTP, Tunnels, Settings, AIChat
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -35,6 +34,7 @@ fun AppRoot() {
     var selectedScreen by rememberSaveable { mutableStateOf(AppScreen.Connections) }
     var editorOpen by rememberSaveable { mutableStateOf(false) }
     var editingConnection by remember { mutableStateOf<Connection?>(null) }
+    var aiChatConnection by remember { mutableStateOf<Connection?>(null) }
 
     val connections by viewModel.connections.collectAsState()
     val selectedConnection by viewModel.selectedConnection.collectAsState()
@@ -61,6 +61,7 @@ fun AppRoot() {
                     AppScreen.SFTP -> "Files"
                     AppScreen.Tunnels -> "Tunnels"
                     AppScreen.Settings -> "Settings"
+                    AppScreen.AIChat -> "AI Chat"
                 },
                 connectedConnection = connectedConn,
                 onConnectionClick = {
@@ -156,6 +157,13 @@ fun AppRoot() {
                 )
 
                 AppScreen.Settings -> SettingsScreen(
+                    viewModel = viewModel,
+                    modifier = Modifier.padding(padding),
+                    onOpenChat = { aiChatConnection = selectedConnection }
+                )
+
+                AppScreen.AIChat -> AiChatScreen(
+                    connectionName = aiChatConnection?.name,
                     viewModel = viewModel,
                     modifier = Modifier.padding(padding)
                 )

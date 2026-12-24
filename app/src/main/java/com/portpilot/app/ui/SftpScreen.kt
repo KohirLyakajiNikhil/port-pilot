@@ -31,19 +31,21 @@ fun SftpScreen(
     val state by viewModel.sftpState.collectAsState()
     var pathDraft by remember { mutableStateOf(state.path) }
 
+    // Keep the draft in sync with the ViewModel path.
     LaunchedEffect(state.path) {
         pathDraft = state.path
     }
 
-    // Load whenever the connection changes or the screen is opened for a live session.
+    // Only auto-refresh when there is a live connection. When disconnected,
+    // we show a clean empty state and never call refreshSftp.
     LaunchedEffect(connection?.id, isConnected) {
         if (isConnected && connection != null) {
-            viewModel.refreshSftp(viewModel.sftpState.value.path)
+            viewModel.refreshSftp(state.path)
         }
     }
 
     fun submitPath() {
-        viewModel.refreshSftp(pathDraft.ifBlank { "/" })
+        viewModel.refreshSftp(pathDraft.ifBlank { "/"})
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -60,6 +62,7 @@ fun SftpScreen(
         }
         HorizontalDivider()
 
+        // --- Not connected: show a clean empty state, never attempt SFTP ---
         if (connection == null || !isConnected) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -70,6 +73,7 @@ fun SftpScreen(
             return@Column
         }
 
+        // --- Connected: show the file browser ---
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -87,7 +91,11 @@ fun SftpScreen(
             IconButton(onClick = { submitPath() }) {
                 Icon(painter = painterResource(R.drawable.ic_refresh), contentDescription = "Refresh")
             }
-            IconButton(onClick = { viewModel.refreshSftp(parentOf(state.path)) }) {
+            IconButton(onClick = {
+                val parent = parentOf(state.path)
+                pathDraft = parent
+                viewModel.refreshSftp(parent)
+            }) {
                 Icon(painter = painterResource(R.drawable.ic_arrow_upward), contentDescription = "Parent directory")
             }
         }
@@ -108,12 +116,15 @@ fun SftpScreen(
                 state.error != null -> {
                     SftpErrorState(
                         message = state.error ?: "Could not list files",
-                        onRetry = { viewModel.refreshSftp(state.path) }
+                        onRetry = {
+                            val p = state.path.ifBlank { "/"}
+                            viewModel.refreshSftp(p)
+                        }
                     )
                 }
 
                 state.files.isEmpty() -> {
-                    EmptySftpState("No files in ${state.path}")
+                    EmptySftpState("No files in ${state.path.ifBlank { "/" }}")
                 }
 
                 else -> {
@@ -126,7 +137,11 @@ fun SftpScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(enabled = file.isDirectory) {
-                                        if (file.isDirectory) viewModel.refreshSftp(file.path)
+                                        if (file.isDirectory) {
+                                            val p = file.path.ifBlank { "/"}
+                                            pathDraft = p
+                                            viewModel.refreshSftp(p)
+                                        }
                                     }
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
