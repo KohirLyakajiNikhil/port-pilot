@@ -2,6 +2,9 @@ package com.portpilot.app.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,25 +21,34 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val config by viewModel.aiConfiguration.collectAsState()
+    val isLoading by viewModel.aiLoading.collectAsState()
 
-    Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
+    // Local form state — nothing is saved until the user taps Save.
+    var enabled by remember(config.enabled) { mutableStateOf(config.enabled) }
+    var provider by remember(config.provider) { mutableStateOf(config.provider) }
+    var model by remember(config.model) { mutableStateOf(config.model) }
+    var baseUrl by remember(config.baseUrl) { mutableStateOf(config.baseUrl) }
+    var apiKey by remember(config.apiKey) { mutableStateOf(config.apiKey) }
+    var readOnly by remember(config.readOnlyMode) { mutableStateOf(config.readOnlyMode) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
         Text(
             text = "Settings",
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
-        Text(
-            text = "AI Assistant",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Configure optional AI assistance. Enable it, choose a provider, and enter your API key. Keys are encrypted at rest with Android Keystore — never logged, never crash-reported.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        // ===== AI Assistant =====
+        SectionTitle("AI Assistant")
+        SectionDescription(
+            "Optional AI help for your SSH sessions. Enable it, choose a provider, and enter your API key. " +
+                "Keys are encrypted at rest with Android Keystore — never logged, never crash-reported."
         )
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -46,13 +58,14 @@ fun SettingsScreen(
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
+                // Enable toggle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Switch(
-                        checked = config.enabled,
-                        onCheckedChange = { viewModel.saveAiConfiguration(config.copy(enabled = it)) },
+                        checked = enabled,
+                        onCheckedChange = { enabled = it },
                         colors = SwitchDefaults.colors(
                             uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                             checkedTrackColor = MaterialTheme.colorScheme.primary
@@ -71,79 +84,67 @@ fun SettingsScreen(
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = if (viewModel.isAiConfigured()) "Configured" else "Not configured",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (viewModel.isAiConfigured()) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.outline
+                    StatusChip(
+                        status = if (viewModel.isAiConfigured()) "Configured" else "Not configured",
+                        isConnected = viewModel.isAiConfigured()
                     )
                 }
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
-                Text(
-                    text = "Provider",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // Provider
+                FieldLabel("Provider")
                 Spacer(modifier = Modifier.height(8.dp))
                 ProviderSelector(
-                    selected = config.provider,
-                    onSelect = { viewModel.saveAiConfiguration(config.copy(provider = it)) }
+                    selected = provider,
+                    onSelect = { provider = it }
                 )
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
-                Text(
-                    text = "Model",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // Model
+                FieldLabel("Model")
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = config.model,
-                    onValueChange = { viewModel.saveAiConfiguration(config.copy(model = it)) },
+                    value = model,
+                    onValueChange = { model = it },
                     label = { Text("Model name") },
                     placeholder = { Text("e.g. gpt-4o-mini") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
-                Text(
-                    text = "Base URL",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // Base URL
+                FieldLabel("Base URL")
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = config.baseUrl,
-                    onValueChange = { viewModel.saveAiConfiguration(config.copy(baseUrl = it)) },
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
                     label = { Text("API base URL") },
-                    placeholder = { Text(config.provider.host) },
+                    placeholder = { Text(provider.host) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
-                Text(
-                    text = "API Key",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // API Key
+                FieldLabel("API Key")
                 Spacer(modifier = Modifier.height(8.dp))
                 AiPasswordField(
-                    value = config.apiKey,
-                    onValueChange = { viewModel.saveAiConfiguration(config.copy(apiKey = it)) },
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
                     label = "API Key",
-                    provider = config.provider
+                    provider = provider
                 )
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
+                // Read-only mode
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Switch(
-                        checked = config.readOnlyMode,
-                        onCheckedChange = { viewModel.saveAiConfiguration(config.copy(readOnlyMode = it)) },
+                        checked = readOnly,
+                        onCheckedChange = { readOnly = it },
                         colors = SwitchDefaults.colors(
                             uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                             checkedTrackColor = MaterialTheme.colorScheme.primary
@@ -162,12 +163,15 @@ fun SettingsScreen(
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
+                    StatusChip(status = "On", isConnected = readOnly)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(32.dp))
 
+        // ===== AI Safety =====
+        SectionTitle("AI Safety")
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)),
@@ -175,15 +179,30 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "AI Safety",
+                    text = "Safety guarantees",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "AI never silently executes commands. Every proposed command is shown with an explanation and requires your explicit approval before it runs. Destructive commands (rm, shutdown, reboot, docker rm/rmi, etc.) are always warned about, and blocked entirely in read-only mode.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                SafetyItem(
+                    icon = painterResource(R.drawable.ic_check_circle),
+                    text = "AI never silently executes commands",
+                    detail = "Every proposed command is shown with an explanation and requires your explicit approval before it runs."
+                )
+                SafetyItem(
+                    icon = painterResource(R.drawable.ic_check_circle),
+                    text = "Destructive commands are warned",
+                    detail = "rm, shutdown, reboot, docker rm/rmi, kubectl delete, etc. always trigger a warning."
+                )
+                SafetyItem(
+                    icon = painterResource(R.drawable.ic_check_circle),
+                    text = "Read-only mode blocks destruction",
+                    detail = "When enabled, destructive commands are blocked entirely, even if you approve them."
+                )
+                SafetyItem(
+                    icon = painterResource(R.drawable.ic_check_circle),
+                    text = "Keys are encrypted at rest",
+                    detail = "API keys are encrypted with Android Keystore AES-256-GCM — never logged, never crash-reported."
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -196,14 +215,107 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(32.dp))
+
+        // ===== Save =====
+        val hasChanges = enabled != config.enabled ||
+            provider != config.provider ||
+            model != config.model ||
+            baseUrl != config.baseUrl ||
+            apiKey != config.apiKey ||
+            readOnly != config.readOnlyMode
 
         Button(
-            onClick = { /* AI chat opened from Connections/Terminal via assistant action */ },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.isAiConfigured()
+            onClick = {
+                viewModel.saveAiConfiguration(
+                    config.copy(
+                        enabled = enabled,
+                        provider = provider,
+                        model = model,
+                        baseUrl = baseUrl,
+                        apiKey = if (apiKey.isNotBlank()) apiKey else config.apiKey,
+                        readOnlyMode = readOnly
+                    )
+                )
+            },
+            enabled = hasChanges && !isLoading,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Open AI Chat")
+            if (isLoading) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp))
+            } else {
+                Text("Save Changes")
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        TextButton(onClick = {
+            enabled = config.enabled
+            provider = config.provider
+            model = config.model
+            baseUrl = config.baseUrl
+            apiKey = config.apiKey
+            readOnly = config.readOnlyMode
+        }) {
+            Text("Discard")
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+}
+
+@Composable
+private fun SectionDescription(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+@Composable
+private fun FieldLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+@Composable
+private fun SafetyItem(
+    icon: androidx.compose.ui.graphics.painter.Painter,
+    text: String,
+    detail: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painter = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.success,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+            )
         }
     }
 }

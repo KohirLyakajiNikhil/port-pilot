@@ -282,6 +282,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ------------------------------------------------------------------ connection testing
+
+    private val _testResult = MutableStateFlow<ConnectionStatus?>(null)
+    val testResult: StateFlow<ConnectionStatus?> = _testResult.asStateFlow()
+
+    fun testConnection(connection: Connection) {
+        _testResult.value = ConnectionStatus(connection.id, false, "testing")
+        viewModelScope.launch {
+            val result = connectionManager.testConnection(connection)
+            withContext(Dispatchers.Main) {
+                _testResult.value = result
+            }
+        }
+    }
+
+    fun clearTestResult() {
+        _testResult.value = null
+    }
+
     fun clearTerminal() {
         _terminalHistory.value = emptyList()
     }

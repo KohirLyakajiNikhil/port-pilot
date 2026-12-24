@@ -186,6 +186,78 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * Dry-run connection test: attempts to connect and authenticate, then
+     * immediately disconnects without saving any session or mutating state.
+     * Used for "Test Connection" before saving.
+     */
+    suspend fun testConnection(connection: Connection): ConnectionStatus {
+        when (val crypto = SshCrypto.ensureReady()) {
+            is SshCrypto.Status.Unavailable -> {
+                return ConnectionStatus(
+                    connectionId = connection.id,
+                    isConnected = false,
+                    status = "error",
+                    errorMessage = "SSH cryptography unavailable: ${crypto.reason}"
+                )
+            }
+            is SshCrypto.Status.Ready -> Unit
+        }
+
+        val knownKey = runCatching { HostKeyRepository.find(connection.host, connection.port) }.getOrNull()
+        val verifier = SshHostKeyVerifier(connection.id, knownKey)
+        val client = SSHClient()
+
+        coroutineContext.ensureActive()
+
+        try {
+            client.addHostKeyVerifier(verifier)
+            client.connectTimeout = connection.connectTimeoutSeconds.coerceIn(5, 120) * 1000
+            runCatching {
+                client.connection.keepAlive.keepAliveInterval = connection.keepAliveSeconds.coerceIn(0, 600)
+            }
+
+            client.connect(connection.host, connection.port)
+            coroutineContext.ensureActive()
+
+            when (connection.authMethod) {
+                Connection.AuthMethod.PASSWORD -> {
+                    client.authPassword(connection.username, connection.password ?: "")
+                }
+                Connection.AuthMethod.SSH_KEY -> {
+                    val provider = loadKeyProvider(client, connection)
+                    client.authPublickey(connection.username, provider)
+                }
+            }
+            coroutineContext.ensureActive()
+
+            val rejectedHostKey = verifier.rejection
+            if (rejectedHostKey != null) {
+                return ConnectionStatus(
+                    connectionId = connection.id,
+                    isConnected = false,
+                    status = "host_key_unverified",
+                    errorMessage = hostKeyMessage(rejectedHostKey),
+                    pendingHostKey = rejectedHostKey
+                )
+            }
+
+            return ConnectionStatus(connection.id, true, "connected")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ConnectionStatus(
+                connectionId = connection.id,
+                isConnected = false,
+                status = "error",
+                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Connection failed"
+            )
+        } finally {
+            runCatching { client.disconnect() }
+            runCatching { client.close() }
+        }
+    }
+
     private suspend fun failedStatus(connection: Connection, message: String): ConnectionStatus {
         ConnectionRepository.setConnectionStatus(connection.id, false)
         return ConnectionStatus(connection.id, false, "error", message)

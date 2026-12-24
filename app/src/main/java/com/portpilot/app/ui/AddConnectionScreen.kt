@@ -11,18 +11,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.portpilot.app.AppViewModel
 import com.portpilot.app.data.Connection
+import com.portpilot.app.data.ConnectionStatus
 import java.util.UUID
 
 @Composable
 fun AddConnectionScreen(
+    viewModel: AppViewModel,
     initialConnection: Connection? = null,
     onCancel: () -> Unit,
     onSave: (Connection) -> Unit
 ) {
     val isEditing = initialConnection != null
     val initialId = initialConnection?.id
-
+    val testResultState = viewModel.testResult.collectAsState()
+    val testResult = testResultState.value
+    val isTestingConnection = testResult != null && testResult.status == "testing"
     var name by remember(initialId) { mutableStateOf(initialConnection?.name.orEmpty()) }
     var host by remember(initialId) { mutableStateOf(initialConnection?.host.orEmpty()) }
     var port by remember(initialId) { mutableStateOf((initialConnection?.port ?: 22).toString()) }
@@ -30,8 +35,6 @@ fun AddConnectionScreen(
     var authMethod by remember(initialId) {
         mutableStateOf(initialConnection?.authMethod ?: Connection.AuthMethod.PASSWORD)
     }
-    // Secrets are never pre-filled into the form. Leaving them blank keeps the
-    // existing saved value when editing without changing the auth method/key.
     var password by remember(initialId) { mutableStateOf("") }
     var privateKey by remember(initialId) { mutableStateOf("") }
     var keyPassphrase by remember(initialId) { mutableStateOf("") }
@@ -41,6 +44,9 @@ fun AddConnectionScreen(
     var keepAlive by remember(initialId) {
         mutableStateOf((initialConnection?.keepAliveSeconds ?: 30).toString())
     }
+    var group by remember(initialId) { mutableStateOf(initialConnection?.group.orEmpty()) }
+    var tagsInput by remember(initialId) { mutableStateOf(initialConnection?.tags?.joinToString(",").orEmpty()) }
+    var isFavorite by remember(initialId) { mutableStateOf(initialConnection?.isFavorite ?: false) }
 
     val context = LocalContext.current
     val keyFilePicker = rememberLauncherForActivityResult(
@@ -87,7 +93,7 @@ fun AddConnectionScreen(
     val resolvedPassphrase = when {
         authMethod != Connection.AuthMethod.SSH_KEY -> null
         keyPassphrase.isNotEmpty() -> keyPassphrase
-        isEditing && original?.authMethod == Connection.AuthMethod.SSH_KEY && !keyReplaced -> original?.keyPassphrase
+        isEditing && original?.authMethod == Connection.AuthMethod.SSH_KEY && !keyReplaced -> original.keyPassphrase
         else -> null
     }
 
@@ -100,10 +106,13 @@ fun AddConnectionScreen(
         parsingPort != null && parsingPort in 1..65535 &&
         parsingTimeout != null && parsingTimeout in 5..120 &&
         parsingKeepAlive != null && parsingKeepAlive in 0..600 &&
+        group.isNotBlank() &&
         when (authMethod) {
             Connection.AuthMethod.PASSWORD -> !resolvedPassword.isNullOrEmpty()
             Connection.AuthMethod.SSH_KEY -> !resolvedKey.isNullOrEmpty() || !resolvedKeyFilePath.isNullOrEmpty()
         }
+
+    val tags = tagsInput.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
     Column(
         modifier = Modifier
@@ -147,7 +156,15 @@ fun AddConnectionScreen(
                 password = resolvedPassword,
                 privateKey = resolvedKey,
                 keyFilePath = resolvedKeyFilePath,
-                keyPassphrase = resolvedPassphrase
+                keyPassphrase = resolvedPassphrase,
+                isConnected = original?.isConnected ?: false,
+                lastConnected = original?.lastConnected ?: 0,
+                createdAt = original?.createdAt ?: System.currentTimeMillis(),
+                connectTimeoutSeconds = parsingTimeout ?: 15,
+                keepAliveSeconds = parsingKeepAlive ?: 30,
+                group = group,
+                tags = tags,
+                isFavorite = isFavorite
             ),
             isEditing = isEditing,
             existingCredentialAvailable = existingCredentialForCurrentMethod,
@@ -166,6 +183,101 @@ fun AddConnectionScreen(
             onBrowseKey = { runCatching { keyFilePicker.launch(arrayOf("*/*")) } },
             modifier = Modifier.fillMaxWidth()
         )
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // Group / tags / favorite
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = group,
+                onValueChange = { group = it },
+                label = { Text("Group") },
+                placeholder = { Text("e.g. Production") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = tagsInput,
+                onValueChange = { tagsInput = it },
+                label = { Text("Tags") },
+                placeholder = { Text("comma-separated") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = isFavorite,
+                onCheckedChange = { isFavorite = it }
+            )
+            Text(
+                text = "Favorite",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        // Test connection
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = {
+                    val testConn = Connection(
+                        id = initialId ?: "test",
+                        name = name.trim(),
+                        host = host.trim(),
+                        port = parsingPort ?: 22,
+                        username = username.trim(),
+                        authMethod = authMethod,
+                        password = if (authMethod == Connection.AuthMethod.PASSWORD) resolvedPassword else null,
+                        privateKey = if (authMethod == Connection.AuthMethod.SSH_KEY) resolvedKey else null,
+                        keyFilePath = if (authMethod == Connection.AuthMethod.SSH_KEY) resolvedKeyFilePath else null,
+                        keyPassphrase = resolvedPassphrase,
+                        connectTimeoutSeconds = parsingTimeout ?: 15,
+                        keepAliveSeconds = parsingKeepAlive ?: 30
+                    )
+                    viewModel.testConnection(testConn)
+                },
+                enabled = !isTestingConnection && name.isNotBlank() && host.isNotBlank() &&
+                    username.isNotBlank() && parsingPort != null && parsingPort in 1..65535 &&
+                    when (authMethod) {
+                        Connection.AuthMethod.PASSWORD -> !resolvedPassword.isNullOrEmpty()
+                        Connection.AuthMethod.SSH_KEY -> !resolvedKey.isNullOrEmpty() || !resolvedKeyFilePath.isNullOrEmpty()
+                    }
+            ) {
+                if (isTestingConnection) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                } else {
+                    Text("Test Connection")
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            if (testResult != null && testResult.status != "testing") {
+                val (text, color) = when {
+                    testResult.isConnected -> Pair("Connection OK", MaterialTheme.colorScheme.success)
+                    testResult.status == "host_key_unverified" -> Pair(
+                        "Host key unverified",
+                        MaterialTheme.colorScheme.warning
+                    )
+                    else -> Pair("Connection failed", MaterialTheme.colorScheme.error)
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = color
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(24.dp))
 
@@ -192,11 +304,14 @@ fun AddConnectionScreen(
                             lastConnected = original?.lastConnected ?: 0,
                             createdAt = original?.createdAt ?: System.currentTimeMillis(),
                             connectTimeoutSeconds = parsingTimeout ?: 15,
-                            keepAliveSeconds = parsingKeepAlive ?: 30
+                            keepAliveSeconds = parsingKeepAlive ?: 30,
+                            group = group,
+                            tags = tags,
+                            isFavorite = isFavorite
                         )
                     )
                 },
-                enabled = canSave
+                enabled = canSave && !isTestingConnection
             ) {
                 Text(if (isEditing) "Save Changes" else "Save Connection")
             }

@@ -103,6 +103,7 @@ fun AppRoot() {
         if (editorOpen) {
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                 AddConnectionScreen(
+                    viewModel = viewModel,
                     initialConnection = editingConnection,
                     onCancel = { closeEditor() },
                     onSave = { connection ->

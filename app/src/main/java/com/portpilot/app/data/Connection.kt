@@ -15,7 +15,11 @@ data class Connection(
     val lastConnected: Long = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val connectTimeoutSeconds: Int = 15,
-    val keepAliveSeconds: Int = 30
+    val keepAliveSeconds: Int = 30,
+    val group: String = "Default",
+    val tags: List<String> = emptyList(),
+    val isFavorite: Boolean = false,
+    val iconRes: String? = null
 ) {
     enum class AuthMethod { PASSWORD, SSH_KEY }
 }

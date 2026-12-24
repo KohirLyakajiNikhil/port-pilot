@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 private val Context.connectionsDataStore: DataStore<Preferences> by preferencesDataStore(name = "connections_datastore")
 
@@ -153,6 +154,10 @@ object ConnectionRepository {
             put("createdAt", c.createdAt)
             put("connectTimeoutSeconds", c.connectTimeoutSeconds)
             put("keepAliveSeconds", c.keepAliveSeconds)
+            put("group", c.group)
+            put("tags", JSONArray(c.tags))
+            put("isFavorite", c.isFavorite)
+            put("iconRes", c.iconRes ?: "")
         }
     }
 
@@ -173,7 +178,74 @@ object ConnectionRepository {
             lastConnected = obj.optLong("lastConnected", 0),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
             connectTimeoutSeconds = obj.optInt("connectTimeoutSeconds", 15).coerceIn(5, 120),
-            keepAliveSeconds = obj.optInt("keepAliveSeconds", 30).coerceIn(0, 600)
+            keepAliveSeconds = obj.optInt("keepAliveSeconds", 30).coerceIn(0, 600),
+            group = obj.optString("group", "Default"),
+            tags = runCatching {
+                val arr = obj.optJSONArray("tags")
+                if (arr == null) emptyList() else (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+            }.getOrDefault(emptyList()),
+            isFavorite = obj.optBoolean("isFavorite", false),
+            iconRes = obj.optString("iconRes").ifBlank { null }
         )
+    }
+
+    // ------------------------------------------------------------------ import / export
+
+    /**
+     * Exports all connections as a JSON string. Secrets are encrypted at rest
+     * (via [CredentialCipher]), so the exported blob is safe to share as long as
+     * the recipient's device holds the same Android Keystore-bound key — which
+     * it won't, so secrets will be opaque on another device. The user must
+     * re-enter credentials on import.
+     */
+    suspend fun exportConnections(): String = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val (connections, _) = readConnections()
+            val array = JSONArray()
+            connections.forEach { array.put(connectionToJson(it)) }
+            array.toString()
+        }
+    }
+
+    /**
+     * Imports connections from a JSON string. Encrypted secrets are preserved
+     * as-is (they can only be decrypted by the original device's Keystore), so
+     * imported connections will have opaque credentials until the user re-enters
+     * them. New IDs are assigned to avoid collisions with existing connections.
+     */
+    suspend fun importConnections(json: String): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = readConnections().first
+            val existingIds = existing.map { it.id }.toMutableSet()
+            val array = JSONArray(json)
+            var imported = 0
+            for (i in 0 until array.length()) {
+                try {
+                    val obj = array.getJSONObject(i)
+                    val conn = connectionFromJson(obj)
+                    val newId = if (conn.id in existingIds) {
+                        UUID.randomUUID().toString()
+                    } else {
+                        existingIds.add(conn.id)
+                        conn.id
+                    }
+                    val sanitized = conn.copy(
+                        id = newId,
+                        // Secrets travel encrypted but are bound to the original
+                        // device's Keystore, so clear them so the user re-enters.
+                        password = null,
+                        privateKey = null,
+                        keyPassphrase = null,
+                        isConnected = false,
+                        lastConnected = 0
+                    )
+                    writeConnections(existing + sanitized)
+                    imported++
+                } catch (_: Exception) {
+                    // Skip unparseable entries; keep what we can.
+                }
+            }
+            imported
+        }
     }
 }
