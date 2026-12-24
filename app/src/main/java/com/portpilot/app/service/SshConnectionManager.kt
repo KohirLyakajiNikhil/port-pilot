@@ -1,6 +1,8 @@
 package com.portpilot.app.service
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.ConnectionRepository
 import com.portpilot.app.data.ConnectionStatus
@@ -22,8 +24,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.connection.channel.Channel
 import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
 import net.schmizz.sshj.connection.channel.direct.Parameters
+import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.InputStream
@@ -399,6 +403,102 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
         if (truncated) builder.append("\n[output truncated]")
         return builder.toString()
+    }
+
+    // ------------------------------------------------------------------ interactive shell / PTY
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val shellSessions = ConcurrentHashMap<String, ShellSession>()
+
+    inner class ShellSession(
+        val session: Session,
+        val io: Channel,
+        var outputCallback: ((String) -> Unit)? = null
+    ) {
+        var isClosed = false
+            private set
+
+        fun close() {
+            isClosed = true
+            runCatching { io.close() }
+            runCatching { session.close() }
+        }
+
+        fun send(text: String) {
+            if (isClosed) return
+            runCatching {
+                io.getOutputStream().write(text.toByteArray(StandardCharsets.UTF_8))
+                io.getOutputStream().flush()
+            }
+        }
+    }
+
+    /**
+     * Starts an interactive shell with a PTY on the given connection.
+     * Output is delivered to `onOutput` on the main thread. `onStarted` is called
+     * on the main thread with true/false once the shell start attempt completes.
+     */
+    fun startShell(
+        connectionId: String,
+        onOutput: (String) -> Unit,
+        onStarted: (Boolean) -> Unit = {}
+    ) {
+        val holder = holders[connectionId]
+        val client = holder?.client
+        if (holder == null || client == null) {
+            mainHandler.post { onStarted(false) }
+            return
+        }
+
+        closeShell(connectionId)
+
+        scope.launch {
+            try {
+                val session = client.startSession()
+                session.allocatePTY("xterm-256color", 80, 24, 0, 0, emptyMap())
+                session.setEnvVar("TERM", "xterm-256color")
+                val io = session.startShell()
+
+                val shell = ShellSession(session, io)
+                shell.outputCallback = { text ->
+                    mainHandler.post { onOutput(text) }
+                }
+                shellSessions[connectionId] = shell
+
+                withContext(Dispatchers.Main) { onStarted(true) }
+
+                // Reader thread: pump PTY output to the callback
+                thread(name = "portpilot-shell-$connectionId", isDaemon = true) {
+                    val buffer = ByteArray(8192)
+                    val input = io.getInputStream()
+                    while (!shell.isClosed) {
+                        val read = runCatching { input.read(buffer) }.getOrNull() ?: -1
+                        if (read < 0) break
+                        if (read > 0) {
+                            val text = String(buffer, 0, read, StandardCharsets.UTF_8)
+                            shell.outputCallback?.invoke(text)
+                        }
+                    }
+                    shell.close()
+                }.start()
+            } catch (e: Exception) {
+                shellSessions.remove(connectionId)
+                withContext(Dispatchers.Main) { onStarted(false) }
+            }
+        }
+    }
+
+    fun sendShellInput(connectionId: String, text: String) {
+        shellSessions[connectionId]?.send(text)
+    }
+
+    fun closeShell(connectionId: String) {
+        shellSessions.remove(connectionId)?.close()
+    }
+
+    fun isShellOpen(connectionId: String): Boolean {
+        val shell = shellSessions[connectionId]
+        return shell != null && !shell.isClosed
     }
 
     // ------------------------------------------------------------------ server stats

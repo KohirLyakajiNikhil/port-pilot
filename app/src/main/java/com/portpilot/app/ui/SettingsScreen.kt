@@ -15,7 +15,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
+import com.portpilot.app.data.AiConfiguration
 import com.portpilot.app.data.AiProviderType
+import com.portpilot.app.service.AiTestResult
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -26,31 +28,26 @@ fun SettingsScreen(
 ) {
     val config by viewModel.aiConfiguration.collectAsState()
     val isLoading by viewModel.aiLoading.collectAsState()
+    val testResult by viewModel.aiTestResult.collectAsState()
+    val aiError by viewModel.aiError.collectAsState()
 
-    // Local form state — nothing is saved until the user taps Save.
     var enabled: Boolean = config.enabled
     var provider: AiProviderType = config.provider
-    var model: String = config.model
     var baseUrl: String = config.baseUrl
     var apiKey: String = config.apiKey
     var readOnly: Boolean = config.readOnlyMode
 
-    // Expand/collapse the provider dropdown.
     var providerDropdownExpanded: Boolean by remember { mutableStateOf(false) }
-    // Expand/collapse the advanced section.
     var advancedExpanded: Boolean by remember { mutableStateOf(false) }
 
-    // Sync local state when config changes
     LaunchedEffect(config) {
         enabled = config.enabled
         provider = config.provider
-        model = config.model
         baseUrl = config.baseUrl
         apiKey = config.apiKey
         readOnly = config.readOnlyMode
     }
 
-    // Default base URL per provider.
     val defaultBaseUrl: String = when {
         provider == AiProviderType.OPENAI -> "https://api.openai.com"
         provider == AiProviderType.GEMINI -> "https://generativelanguage.googleapis.com"
@@ -59,16 +56,6 @@ fun SettingsScreen(
         else -> "https://api.openai.com"
     }
 
-    // Default model per provider (used as placeholder when no custom model set).
-    val defaultModel: String = when {
-        provider == AiProviderType.OPENAI -> "gpt-4o-mini"
-        provider == AiProviderType.GEMINI -> "gemini-1.5-pro"
-        provider == AiProviderType.CLAUDE -> "claude-3-5-sonnet-20241022"
-        provider == AiProviderType.NVIDIA -> "meta/llama-3.1-405b-instruct"
-        else -> "gpt-4o-mini"
-    }
-
-    // Pre-fill base URL if it's blank or matches an old provider default.
     val knownDefaults = listOf(
         "https://api.openai.com",
         "https://generativelanguage.googleapis.com",
@@ -76,9 +63,6 @@ fun SettingsScreen(
         "https://integrate.api.nvidia.com"
     )
     val effectiveBaseUrl = if (baseUrl.isBlank() || baseUrl in knownDefaults) defaultBaseUrl else baseUrl
-
-    // Pre-fill model if blank.
-    val effectiveModel = if (model.isBlank()) defaultModel else model
 
     Column(
         modifier = modifier
@@ -91,398 +75,379 @@ fun SettingsScreen(
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface
         )
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
-        // ===== AI Assistant =====
-        SectionTitle("AI Assistant")
-        SectionDescription(
-            "Optional AI help for your SSH sessions. Enable it, choose a provider, and enter your API key. " +
-                "Keys are encrypted at rest with Android Keystore — never logged, never crash-reported."
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                // Enable toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = { enabled = it },
-                        colors = SwitchDefaults.colors(
-                            uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
-                    )
-                    Column {
-                        Text(
-                            text = "Enable AI Assistant",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Opt-in AI help for commands and troubleshooting",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    StatusChip(
-                        status = if (viewModel.isAiConfigured()) "Configured" else "Not configured",
-                        isConnected = viewModel.isAiConfigured()
-                    )
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // Provider (dropdown)
-                FieldLabel("Provider")
-                Spacer(modifier = Modifier.height(8.dp))
-                ProviderDropdown(
-                    selected = provider,
-                    expanded = providerDropdownExpanded,
-                    onSelect = { newProvider ->
-                        provider = newProvider
-                        providerDropdownExpanded = false
-                        baseUrl = defaultBaseUrl
-                        model = defaultModel
-                    },
-                    onToggle = { providerDropdownExpanded = it }
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // Model
-                FieldLabel("Model")
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = effectiveModel,
-                    onValueChange = { model = it },
-                    label = { Text("Model name") },
-                    placeholder = { Text("Default: $defaultModel") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Example: gpt-4o-mini, claude-3-5-sonnet-20241022, gemini-1.5-pro",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // API Key
-                FieldLabel("API Key")
-                Spacer(modifier = Modifier.height(8.dp))
-                AiPasswordField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = "API Key",
-                    provider = provider
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // Read-only mode
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Switch(
-                        checked = readOnly,
-                        onCheckedChange = { readOnly = it },
-                        colors = SwitchDefaults.colors(
-                            uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
-                    )
-                    Column {
-                        Text(
-                            text = "Read-only mode",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Block destructive commands even if you approve them",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    StatusChip(status = "On", isConnected = readOnly)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // ===== Advanced =====
-        AdvancedSection(
-            expanded = advancedExpanded,
-            onToggle = { advancedExpanded = it },
+        AiSection(
+            viewModel = viewModel,
+            isLoading = isLoading,
+            config = config,
+            enabled = enabled,
             provider = provider,
             baseUrl = baseUrl,
+            apiKey = apiKey,
+            readOnly = readOnly,
             defaultBaseUrl = defaultBaseUrl,
-            onBaseUrlChange = { baseUrl = it }
+            onEnabledChange = { enabled = it },
+            onProviderSelect = { provider = it; providerDropdownExpanded = false; baseUrl = defaultBaseUrl },
+            onProviderToggle = { providerDropdownExpanded = it },
+            onBaseUrlChange = { baseUrl = it },
+            onApiKeyChange = { apiKey = it },
+            onReadOnlyChange = { readOnly = it },
+            onTestApiKey = {
+                viewModel.testAiConfiguration(
+                    AiConfiguration(
+                        enabled = enabled,
+                        provider = provider,
+                        model = config.model,
+                        baseUrl = effectiveBaseUrl,
+                        apiKey = if (apiKey.isNotBlank()) apiKey else config.apiKey,
+                        readOnlyMode = readOnly
+                    )
+                )
+            },
+            onSaveChanges = {
+                viewModel.saveAiConfiguration(
+                    AiConfiguration(
+                        enabled = enabled,
+                        provider = provider,
+                        model = config.model,
+                        baseUrl = effectiveBaseUrl,
+                        apiKey = if (apiKey.isNotBlank()) apiKey else config.apiKey,
+                        readOnlyMode = readOnly
+                    )
+                )
+            },
+            onOpenChat = { onOpenChat() },
+            providerDropdownExpanded = providerDropdownExpanded,
+            advancedExpanded = advancedExpanded,
+            onAdvancedToggle = { advancedExpanded = it }
         )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
-        // ===== AI Safety =====
-        SectionTitle("AI Safety")
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        when (val result = testResult) {
+            is AiTestResult.Success -> {
+                TestBanner(
+                    message = if (result.models.isNotEmpty()) {
+                        "API key valid — ${result.models.size} model(s) available"
+                    } else {
+                        "API key valid — connected to provider"
+                    },
+                    type = TestBannerType.Success
+                )
+            }
+            is AiTestResult.Error -> {
+                TestBanner(message = result.message, type = TestBannerType.Error)
+            }
+            is AiTestResult.Testing -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Testing API key…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            else -> Unit
+        }
+
+        val errorMsg = aiError
+        if (errorMsg != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            TestBanner(message = errorMsg, type = TestBannerType.Error)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        TextButton(
+            onClick = {
+                enabled = config.enabled
+                provider = config.provider
+                baseUrl = config.baseUrl
+                apiKey = config.apiKey
+                readOnly = config.readOnlyMode
+            }
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Text("Discard changes")
+        }
+    }
+}
+
+private enum class TestBannerType { Success, Error }
+
+@Composable
+private fun TestBanner(message: String, type: TestBannerType) {
+    val bgColor = when (type) {
+        TestBannerType.Success -> Color(0xFFDCFCE7)
+        TestBannerType.Error -> Color(0xFFFEE2E2)
+    }
+    val textColor = when (type) {
+        TestBannerType.Success -> Color(0xFF166534)
+        TestBannerType.Error -> Color(0xFF991B1B)
+    }
+    val iconRes = when (type) {
+        TestBannerType.Success -> R.drawable.ic_check_circle
+        TestBannerType.Error -> R.drawable.ic_error_outline
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .background(bgColor, RoundedCornerShape(8.dp)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = textColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = textColor,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun AiSection(
+    viewModel: AppViewModel,
+    isLoading: Boolean,
+    config: AiConfiguration,
+    enabled: Boolean,
+    provider: AiProviderType,
+    baseUrl: String,
+    apiKey: String,
+    readOnly: Boolean,
+    defaultBaseUrl: String,
+    onEnabledChange: (Boolean) -> Unit,
+    onProviderSelect: (AiProviderType) -> Unit,
+    onProviderToggle: (Boolean) -> Unit,
+    onBaseUrlChange: (String) -> Unit,
+    onApiKeyChange: (String) -> Unit,
+    onReadOnlyChange: (Boolean) -> Unit,
+    onTestApiKey: () -> Unit,
+    onSaveChanges: () -> Unit,
+    onOpenChat: () -> Unit,
+    providerDropdownExpanded: Boolean,
+    advancedExpanded: Boolean,
+    onAdvancedToggle: (Boolean) -> Unit
+) {
+    Text(
+        text = "AI Assistant",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+    Text(
+        text = "Enable AI help for your SSH sessions. API keys are encrypted at rest with Android Keystore.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(modifier = Modifier.height(16.dp))
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Switch(
+                checked = enabled,
+                onCheckedChange = onEnabledChange,
+                colors = SwitchDefaults.colors(
+                    uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                    checkedTrackColor = MaterialTheme.colorScheme.primary
+                )
+            )
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Safety guarantees",
+                    text = "Enable AI Assistant",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                SafetyItem(
-                    icon = painterResource(R.drawable.ic_check_circle),
-                    text = "AI never silently executes commands",
-                    detail = "Every proposed command is shown with an explanation and requires your explicit approval before it runs."
-                )
-                SafetyItem(
-                    icon = painterResource(R.drawable.ic_check_circle),
-                    text = "Destructive commands are warned",
-                    detail = "rm, shutdown, reboot, docker rm/rmi, kubectl delete, etc. always trigger a warning."
-                )
-                SafetyItem(
-                    icon = painterResource(R.drawable.ic_check_circle),
-                    text = "Read-only mode blocks destruction",
-                    detail = "When enabled, destructive commands are blocked entirely, even if you approve them."
-                )
-                SafetyItem(
-                    icon = painterResource(R.drawable.ic_check_circle),
-                    text = "Keys are encrypted at rest",
-                    detail = "API keys are encrypted with Android Keystore AES-256-GCM — never logged, never crash-reported."
-                )
-                Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Never share passwords, private keys, SSH keys, or API keys with the assistant.",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                    ),
-                    color = MaterialTheme.colorScheme.error
+                    text = "Opt-in AI help for commands and troubleshooting",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            StatusChip(
+                status = if (viewModel.isAiConfigured()) "Configured" else "Not configured",
+                isConnected = viewModel.isAiConfigured()
+            )
+        }
+
+        Divider(modifier = Modifier.padding(vertical = 4.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Provider",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(80.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            ProviderDropdown(
+                selected = provider,
+                expanded = providerDropdownExpanded,
+                onSelect = onProviderSelect,
+                onToggle = onProviderToggle
+            )
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        Divider(modifier = Modifier.padding(vertical = 4.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "API Key",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(80.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            AiPasswordField(
+                value = apiKey,
+                onValueChange = onApiKeyChange,
+                provider = provider,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Divider(modifier = Modifier.padding(vertical = 4.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Switch(
+                checked = readOnly,
+                onCheckedChange = onReadOnlyChange,
+                colors = SwitchDefaults.colors(
+                    uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                    checkedTrackColor = MaterialTheme.colorScheme.primary
+                )
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Read-only mode",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Block destructive commands even if you approve them",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            StatusChip(status = "On", isConnected = readOnly)
+        }
+
+        Divider(modifier = Modifier.padding(vertical = 4.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clickable { onAdvancedToggle(!advancedExpanded) },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Advanced",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Icon(
+                painter = painterResource(
+                    if (advancedExpanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
+                ),
+                contentDescription = "Toggle advanced options",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        if (advancedExpanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
+            ) {
+                Text(
+                    text = "Base URL",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = onBaseUrlChange,
+                    label = { Text("API base URL") },
+                    placeholder = { Text(defaultBaseUrl) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 12.dp, end = 12.dp)
                 )
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(32.dp))
+    Spacer(modifier = Modifier.height(24.dp))
 
-        // ===== Save =====
-        val hasChanges = enabled != config.enabled ||
-            provider != config.provider ||
-            model != config.model ||
-            baseUrl != config.baseUrl ||
-            apiKey != config.apiKey ||
-            readOnly != config.readOnlyMode
-
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = {
-                    viewModel.saveAiConfiguration(
-                        config.copy(
-                            enabled = enabled,
-                            provider = provider,
-                            model = if (model.isBlank()) defaultModel else model,
-                            baseUrl = if (baseUrl.isBlank()) defaultBaseUrl else baseUrl,
-                            apiKey = if (apiKey.isNotBlank()) apiKey else config.apiKey,
-                            readOnlyMode = readOnly
-                        )
-                    )
-                },
+                onClick = onTestApiKey,
                 enabled = apiKey.isNotBlank() && !isLoading,
                 modifier = Modifier.weight(1f)
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp))
                 } else {
-                    Text("Save & Test")
+                    Text("Test API Key")
                 }
             }
             Button(
-                onClick = {
-                    onOpenChat()
-                },
-                enabled = viewModel.isAiConfigured() && !isLoading,
+                onClick = onSaveChanges,
+                enabled = !isLoading,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Open Chat")
+                if (isLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                } else {
+                    Text("Save Changes")
+                }
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-
         Button(
-            onClick = {
-                viewModel.saveAiConfiguration(
-                    config.copy(
-                        enabled = enabled,
-                        provider = provider,
-                        model = if (model.isBlank()) defaultModel else model,
-                        baseUrl = if (baseUrl.isBlank()) defaultBaseUrl else baseUrl,
-                        apiKey = if (apiKey.isNotBlank()) apiKey else config.apiKey,
-                        readOnlyMode = readOnly
-                    )
-                )
-            },
-            enabled = hasChanges && !isLoading,
+            onClick = onOpenChat,
+            enabled = viewModel.isAiConfigured() && !isLoading,
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (isLoading) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp))
-            } else {
-                Text("Save Changes")
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        TextButton(onClick = {
-            enabled = config.enabled
-            provider = config.provider
-            model = config.model
-            baseUrl = config.baseUrl
-            apiKey = config.apiKey
-            readOnly = config.readOnlyMode
-        }) {
-            Text("Discard")
-        }
-    }
-}
-
-@Composable
-private fun AdvancedSection(
-    expanded: Boolean,
-    onToggle: (Boolean) -> Unit,
-    provider: AiProviderType,
-    baseUrl: String,
-    defaultBaseUrl: String,
-    onBaseUrlChange: (String) -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        // Toggle header
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onToggle(!expanded) }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Advanced",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Icon(
-                    painter = painterResource(
-                        if (expanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
-                    ),
-                    contentDescription = "Toggle advanced options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        if (expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
-            ) {
-                FieldLabel("Base URL")
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { onBaseUrlChange(it) },
-                    label = { Text("API base URL") },
-                    placeholder = { Text(defaultBaseUrl) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Endpoint for ${provider.label}'s chat API",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurface
-    )
-}
-
-@Composable
-private fun SectionDescription(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-}
-
-@Composable
-private fun FieldLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-}
-
-@Composable
-private fun SafetyItem(
-    icon: androidx.compose.ui.graphics.painter.Painter,
-    text: String,
-    detail: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            painter = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.success,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-            )
+            Text("Open Chat")
         }
     }
 }
@@ -497,14 +462,16 @@ private fun ProviderDropdown(
     var localExpanded by remember { mutableStateOf(expanded) }
 
     Column {
-        // Selected item display (clickable to toggle)
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { localExpanded = !localExpanded; onToggle(!localExpanded) }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .clickable {
+                    localExpanded = !localExpanded
+                    onToggle(localExpanded)
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -526,7 +493,6 @@ private fun ProviderDropdown(
             }
         }
 
-        // Dropdown list
         if (localExpanded) {
             Column(
                 modifier = Modifier
@@ -575,14 +541,14 @@ private fun ProviderDropdown(
 private fun AiPasswordField(
     value: String,
     onValueChange: (String) -> Unit,
-    label: String,
-    provider: AiProviderType
+    provider: AiProviderType,
+    modifier: Modifier = Modifier
 ) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label) },
+        label = { Text("API Key") },
         placeholder = { Text("Enter your ${provider.label} API key") },
         singleLine = true,
         visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
@@ -596,7 +562,7 @@ private fun AiPasswordField(
                 )
             }
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         supportingText = {
             Text(
                 "Encrypted at rest with Android Keystore.",

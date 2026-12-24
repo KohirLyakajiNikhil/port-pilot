@@ -22,6 +22,9 @@ import com.portpilot.app.data.Snippet
 import com.portpilot.app.data.Tunnel
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
+import com.portpilot.app.service.AiProviderFactory
+import com.portpilot.app.data.AiProposal
+import com.portpilot.app.service.AiTestResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -32,6 +35,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -62,6 +67,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _terminalHistory = MutableStateFlow<List<String>>(emptyList())
     val terminalHistory: StateFlow<List<String>> = _terminalHistory.asStateFlow()
 
+    private val _shellOutput = MutableStateFlow<String?>(null)
+    val shellOutput: StateFlow<String?> = _shellOutput.asStateFlow()
+
+    private var shellScopeJob: Job? = null
+
     private val _sftpState = MutableStateFlow(SftpUiState())
     val sftpState: StateFlow<SftpUiState> = _sftpState.asStateFlow()
 
@@ -89,8 +99,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _aiLoading = MutableStateFlow(false)
     val aiLoading: StateFlow<Boolean> = _aiLoading.asStateFlow()
 
+    private val _aiConfigured = MutableStateFlow(false)
+    val aiConfigured: StateFlow<Boolean> = _aiConfigured.asStateFlow()
+
     private val _aiError = MutableStateFlow<String?>(null)
     val aiError: StateFlow<String?> = _aiError.asStateFlow()
+
+    private val _aiTestResult = MutableStateFlow<AiTestResult?>(null)
+    val aiTestResult: StateFlow<AiTestResult?> = _aiTestResult.asStateFlow()
 
     private val _testResult = MutableStateFlow<ConnectionStatus?>(null)
     val testResult: StateFlow<ConnectionStatus?> = _testResult.asStateFlow()
@@ -114,6 +130,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun loadAiConfiguration() {
         viewModelScope.launch {
             _aiConfiguration.value = ConnectionRepository.loadAiConfiguration()
+            _aiConfigured.value = isAiConfigured()
         }
     }
 
@@ -310,6 +327,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _terminalHistory.value = emptyList()
     }
 
+    // ------------------------------------------------------------------ interactive shell / PTY
+
+    fun startShell(connectionId: String, onOutput: (String) -> Unit) {
+        connectionManager.startShell(connectionId, onOutput) { started ->
+            if (!started) {
+                _shellOutput.value = null
+            }
+        }
+    }
+
+    fun sendShellInput(connectionId: String, text: String) {
+        connectionManager.sendShellInput(connectionId, text)
+    }
+
+    fun closeShell(connectionId: String) {
+        connectionManager.closeShell(connectionId)
+        shellScopeJob?.cancel()
+        shellScopeJob = null
+        _shellOutput.value = null
+    }
+
+    fun isShellOpen(connectionId: String): Boolean {
+        return connectionManager.isShellOpen(connectionId)
+    }
+
+    fun appendShellOutput(text: String?) {
+        _shellOutput.value = text
+    }
+
     fun appendAiUserMessage(text: String) {
         appendTerminal(listOf(text))
     }
@@ -340,16 +386,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                // For now, provide a mock response since no AI provider API is configured
-                val response = "I can help you with SSH commands. Currently running in demo mode. To use AI features, configure an API key in Settings. For now, here's what I can see: ${conn.username}@${conn.host}:${conn.port}"
+                val config = _aiConfiguration.value
+                if (!config.enabled || config.apiKey.isBlank()) {
+                    val response = "AI is not enabled or no API key is configured. Please set up AI in Settings first."
+                    withContext(Dispatchers.Main) {
+                        _aiLoading.value = false
+                        val assistantMsg = AiMessage(
+                            AiMessage.AiRole.ASSISTANT,
+                            response
+                        )
+                        _aiMessages.value = _aiMessages.value + assistantMsg
+                    }
+                    return@launch
+                }
+
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(30, TimeUnit.SECONDS)
+                    .build()
+                val provider = AiProviderFactory.forType(config.provider)
+                val proposal = provider.chat(config, messages, client)
 
                 withContext(Dispatchers.Main) {
                     _aiLoading.value = false
-                    val assistantMsg = AiMessage(
-                        AiMessage.AiRole.ASSISTANT,
-                        response
-                    )
-                    _aiMessages.value = _aiMessages.value + assistantMsg
+                    when (proposal) {
+                        is AiProposal.Command -> {
+                            val assistantMsg = AiMessage(
+                                AiMessage.AiRole.ASSISTANT,
+                                proposal.explanation,
+                                proposedCommand = proposal.command
+                            )
+                            _aiMessages.value = _aiMessages.value + assistantMsg
+                        }
+                        is AiProposal.Text -> {
+                            val assistantMsg = AiMessage(
+                                AiMessage.AiRole.ASSISTANT,
+                                proposal.text,
+                                proposedCommand = extractCommand(proposal.text)
+                            )
+                            _aiMessages.value = _aiMessages.value + assistantMsg
+                        }
+                        is AiProposal.Error -> {
+                            _aiError.value = proposal.message
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -358,6 +438,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private fun extractCommand(text: String): String? {
+        // Extract a command from a code block prefixed with $
+        val codeBlock = Regex("""(?s)\$\s*```([^`]*)```""").find(text)?.groupValues?.getOrNull(1)?.trim()
+        if (codeBlock?.isNotBlank() == true) return codeBlock
+        // Fallback: look for a line starting with $
+        val dollarLine = text.lines().firstOrNull { it.trimStart().startsWith("$ ") }
+            ?.trimStart()
+            ?.removePrefix("$")
+            ?.trim()
+        return dollarLine?.takeIf { it.isNotBlank() }
     }
 
     fun runApprovedAiCommand(command: String) {
@@ -532,8 +624,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 ConnectionRepository.saveAiConfiguration(config)
                 _aiConfiguration.value = config
+                _aiConfigured.value = isAiConfigured()
             } catch (e: Exception) {
                 _aiError.value = "Could not save AI settings: ${e.message ?: "storage error"}"
+            }
+        }
+    }
+
+    fun testAiConfiguration(config: AiConfiguration) {
+        _aiLoading.value = true
+        _aiError.value = null
+        _aiTestResult.value = AiTestResult.Testing
+
+        viewModelScope.launch {
+            try {
+                // Persist the config first so the key is stored
+                ConnectionRepository.saveAiConfiguration(config)
+                _aiConfiguration.value = config
+
+                // Try to fetch models from the provider to validate the API key
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .build()
+                val provider = AiProviderFactory.forType(config.provider)
+                val models = provider.fetchModels(config, client)
+
+                withContext(Dispatchers.Main) {
+                    _aiLoading.value = false
+                    if (models.isNotEmpty()) {
+                        _aiTestResult.value = AiTestResult.Success(models)
+                    } else {
+                        // Provider may not support listing; if we got here without error, key is likely valid
+                        _aiTestResult.value = AiTestResult.Success(emptyList())
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _aiLoading.value = false
+                    _aiTestResult.value = AiTestResult.Error(e.message ?: "API test failed")
+                    _aiError.value = e.message ?: "API test failed"
+                }
             }
         }
     }

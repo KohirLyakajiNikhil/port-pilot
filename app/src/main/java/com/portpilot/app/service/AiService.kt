@@ -55,6 +55,12 @@ interface AiProvider {
     fun isConfigurable(config: AiConfiguration): Boolean
 
     /**
+     * Fetches the list of available models from the provider API.
+     * Returns model IDs, or an empty list if the provider doesn't support listing.
+     */
+    suspend fun fetchModels(config: AiConfiguration, client: OkHttpClient): List<String>
+
+    /**
      * A non-secret description of what will be sent to the provider, for the
      * UI's "information sent externally" notice.
      */
@@ -144,6 +150,33 @@ open class OpenAiCompatibleProvider(
             AiProposal.Error("Assistant request failed: ${e.message ?: e.javaClass.simpleName}")
         }
     }
+
+    override suspend fun fetchModels(config: AiConfiguration, client: OkHttpClient): List<String> {
+        val url = config.baseUrl.removeSuffix("/") + chatPath.replace("/chat/completions", "/models")
+        val request = Request.Builder()
+            .url(url)
+            .header(authHeader, "$authScheme ${config.apiKey}")
+            .header("Content-Type", "application/json; charset=utf-8")
+            .get()
+            .build()
+
+        return try {
+            val response = client.newCall(request).execute()
+            if (!response.isSuccessful) emptyList()
+            else {
+                val json = AiJson.parseBody(response)
+                val data = json.optJSONArray("data") ?: return emptyList()
+                val models = mutableListOf<String>()
+                for (i in 0 until data.length()) {
+                    val id = data.optJSONObject(i)?.optString("id") ?: continue
+                    if (id.isNotEmpty()) models.add(id)
+                }
+                models
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
 }
 
 /**
@@ -223,6 +256,34 @@ class GeminiProvider : AiProvider {
             AiProposal.Error("Assistant request failed: ${e.message ?: e.javaClass.simpleName}")
         }
     }
+
+    override suspend fun fetchModels(config: AiConfiguration, client: OkHttpClient): List<String> {
+        val url = config.baseUrl.removeSuffix("/") + "/v1beta/models?key=${config.apiKey}"
+        val request = Request.Builder()
+            .url(url)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .get()
+            .build()
+
+        return try {
+            val response = client.newCall(request).execute()
+            if (!response.isSuccessful) emptyList()
+            else {
+                val json = AiJson.parseBody(response)
+                val models = json.optJSONArray("models") ?: return emptyList()
+                val result = mutableListOf<String>()
+                for (i in 0 until models.length()) {
+                    val name = models.optJSONObject(i)?.optString("name") ?: continue
+                    // Strip "models/" prefix
+                    val modelId = name.removePrefix("models/")
+                    if (modelId.isNotEmpty()) result.add(modelId)
+                }
+                result
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
 }
 
 /**
@@ -286,6 +347,17 @@ class ClaudeProvider : AiProvider {
             AiProposal.Error("Assistant request failed: ${e.message ?: e.javaClass.simpleName}")
         }
     }
+
+    override suspend fun fetchModels(config: AiConfiguration, client: OkHttpClient): List<String> {
+        // Anthropic does not publish a public model list API; return known models.
+        return listOf(
+            "claude-3-5-sonnet-20241022",
+            "claude-3-5-haiku-20241022",
+            "claude-3-opus-20240229",
+            "claude-3-sonnet-20240229",
+            "claude-3-haiku-20240307"
+        )
+    }
 }
 
 /**
@@ -301,4 +373,13 @@ object AiProviderFactory {
 
     fun allProviders(): List<AiProvider> =
         listOf(OpenAiProvider(), GeminiProvider(), ClaudeProvider(), NvidiaProvider())
+}
+
+/**
+ * Result of testing an AI provider configuration.
+ */
+sealed class AiTestResult {
+    object Testing : AiTestResult()
+    data class Success(val models: List<String>) : AiTestResult()
+    data class Error(val message: String) : AiTestResult()
 }

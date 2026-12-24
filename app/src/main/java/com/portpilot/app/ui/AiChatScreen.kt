@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
@@ -21,9 +22,14 @@ import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.AiMessage
+import com.portpilot.app.data.AiProviderType
+import com.portpilot.app.service.AiProviderFactory
+import com.portpilot.app.service.AiTestResult
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AiChatScreen(
@@ -35,11 +41,52 @@ fun AiChatScreen(
     val isLoading by viewModel.aiLoading.collectAsState()
     val error by viewModel.aiError.collectAsState()
     val config by viewModel.aiConfiguration.collectAsState()
+    val testResult by viewModel.aiTestResult.collectAsState()
 
     var input by remember { mutableStateOf("") }
+    var selectedModel by remember { mutableStateOf(config.model) }
+    var availableModels by remember { mutableStateOf(listOf<String>()) }
+    var modelsExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    // Sync model from config
+    LaunchedEffect(config) {
+        selectedModel = config.model
+    }
+
+    // Fetch models when test succeeds
+    when (val result = testResult) {
+        is AiTestResult.Success -> {
+            LaunchedEffect(result) {
+                availableModels = result.models
+                if (selectedModel.isBlank() && availableModels.isNotEmpty()) {
+                    selectedModel = availableModels.first()
+                }
+            }
+        }
+        else -> Unit
+    }
+
+    // Fetch models on demand (manual refresh)
+    fun refreshModels() {
+        if (config.apiKey.isBlank()) return
+        scope.launch {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val provider = com.portpilot.app.service.AiProviderFactory.forType(config.provider)
+            val models = provider.fetchModels(config, client)
+            withContext(Dispatchers.Main) {
+                availableModels = models
+                if (selectedModel.isBlank() && models.isNotEmpty()) {
+                    selectedModel = models.first()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(messages.size) {
         listState.scrollToItem(messages.lastIndex)
@@ -111,6 +158,106 @@ fun AiChatScreen(
                 horizontalArrangement = Arrangement.Center
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp))
+            }
+        }
+
+        // Model selector row
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Model",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(40.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .clickable { modelsExpanded = !modelsExpanded }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = selectedModel.takeIf { it.isNotBlank() } ?: "Default",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Icon(
+                        painter = painterResource(
+                            if (modelsExpanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
+                        ),
+                        contentDescription = "Toggle models",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            if (modelsExpanded && availableModels.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
+                ) {
+                    availableModels.forEach { model ->
+                        val isSelected = model == selectedModel
+                        Surface(
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Unspecified,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedModel = model
+                                    viewModel.saveAiConfiguration(
+                                        config.copy(model = model)
+                                    )
+                                    modelsExpanded = false
+                                },
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = model,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_check_circle),
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (modelsExpanded) {
+                TextButton(onClick = { refreshModels() }) {
+                    Text("Refresh models")
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            IconButton(
+                onClick = { refreshModels() },
+                enabled = config.apiKey.isNotBlank()
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_refresh),
+                    contentDescription = "Refresh models",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
