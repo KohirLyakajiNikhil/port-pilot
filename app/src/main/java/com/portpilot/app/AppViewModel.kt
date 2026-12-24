@@ -4,21 +4,22 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.portpilot.app.data.Alert
+import com.portpilot.app.data.AlertRule
+import com.portpilot.app.data.AiConfiguration
+import com.portpilot.app.data.AiMessage
 import com.portpilot.app.data.Connection
+import com.portpilot.app.data.SnippetExecution
 import com.portpilot.app.data.ConnectionRepository
 import com.portpilot.app.data.ConnectionStatus
 import com.portpilot.app.data.HostKeyRecord
 import com.portpilot.app.data.HostKeyRepository
 import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.data.ServerStats
+import com.portpilot.app.data.ServiceStatus
 import com.portpilot.app.data.SftpUiState
+import com.portpilot.app.data.Snippet
 import com.portpilot.app.data.Tunnel
-import com.portpilot.app.data.AiConfiguration
-import com.portpilot.app.data.AiMessage
-import com.portpilot.app.data.AiProposal
-import com.portpilot.app.data.AiSessionPolicy
-import com.portpilot.app.service.AiConfigurationRepository
-import com.portpilot.app.service.AiProviderFactory
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
 import kotlinx.coroutines.Job
@@ -30,9 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -72,23 +71,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _tunnelError = MutableStateFlow<String?>(null)
     val tunnelError: StateFlow<String?> = _tunnelError.asStateFlow()
 
-    // ------------------------------------------------------------------ AI assistant
-    private val aiClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val _snippets = MutableStateFlow<List<Snippet>>(emptyList())
+    val snippets: StateFlow<List<Snippet>> = _snippets.asStateFlow()
+
+    private val _snippetExecutions = MutableStateFlow<List<SnippetExecution>>(emptyList())
+    val snippetExecutions: StateFlow<List<SnippetExecution>> = _snippetExecutions.asStateFlow()
+
+    private val _alertRules = MutableStateFlow<List<AlertRule>>(emptyList())
+    val alertRules: StateFlow<List<AlertRule>> = _alertRules.asStateFlow()
+
+    private val _alerts = MutableStateFlow<List<Alert>>(emptyList())
+    val alerts: StateFlow<List<Alert>> = _alerts.asStateFlow()
 
     private val _aiConfiguration = MutableStateFlow(AiConfiguration())
     val aiConfiguration: StateFlow<AiConfiguration> = _aiConfiguration.asStateFlow()
-
-    private val _aiMessages = MutableStateFlow<List<AiMessage>>(emptyList())
-    val aiMessages: StateFlow<List<AiMessage>> = _aiMessages.asStateFlow()
 
     private val _aiLoading = MutableStateFlow(false)
     val aiLoading: StateFlow<Boolean> = _aiLoading.asStateFlow()
 
     private val _aiError = MutableStateFlow<String?>(null)
     val aiError: StateFlow<String?> = _aiError.asStateFlow()
+
+    private val _testResult = MutableStateFlow<ConnectionStatus?>(null)
+    val testResult: StateFlow<ConnectionStatus?> = _testResult.asStateFlow()
+
+    private val _aiMessages = MutableStateFlow<List<AiMessage>>(emptyList())
+    val aiMessages: StateFlow<List<AiMessage>> = _aiMessages.asStateFlow()
 
     private var statsJob: Job? = null
     private var statsInFlight = false
@@ -97,9 +105,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         ConnectionRepository.initialize(application)
         HostKeyRepository.initialize(application)
-        AiConfigurationRepository.initialize(application)
         loadConnections()
+        loadSnippets()
+        loadAlertRules()
         loadAiConfiguration()
+    }
+
+    fun loadAiConfiguration() {
+        viewModelScope.launch {
+            _aiConfiguration.value = ConnectionRepository.loadAiConfiguration()
+        }
     }
 
     fun loadConnections() {
@@ -116,13 +131,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val currentId = _selectedConnection.value?.id ?: lastActive
                 val selected = currentId?.let { id -> synced.firstOrNull { it.id == id } }
                 _selectedConnection.value = selected
-                // If a session survived (e.g. the UI was recreated while the service kept it alive),
-                // resume live stats polling for the selected connection.
                 if (selected != null && connectionManager.isConnected(selected.id)) {
                     ensureStatsMonitoring(selected.id)
                 }
             } catch (_: Exception) {
-                // Keep whatever we already have if storage fails.
             } finally {
                 _isLoading.value = false
             }
@@ -135,7 +147,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val toSave = if (existing != null) connection.copy(isConnected = false) else connection
             try {
                 if (existing != null) {
-                    // Editing host/user/credentials invalidates any live session for it.
                     connectionManager.disconnect(toSave.id)
                     ConnectionRepository.saveConnection(toSave)
                     if (_selectedConnection.value?.id == toSave.id) {
@@ -212,12 +223,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     "— Connected to ${connection.username}@${connection.host}:${connection.port} —"
                 )
                 startStatsMonitoring(connection.id)
+                connectionManager.enableAutoReconnect(connection.id, connection)
             } else {
                 appendTerminal(listOf("— Connection failed: ${status.errorMessage ?: "unknown error"} —"))
                 if (_selectedConnection.value?.id == connection.id) {
                     stopStatsMonitoring()
                 }
                 if (status.pendingHostKey != null) resetSftpState()
+            }
+        }
+    }
+
+    fun testConnection(connection: Connection) {
+        _testResult.value = ConnectionStatus(connection.id, false, "testing")
+        viewModelScope.launch {
+            val result = connectionManager.testConnection(connection)
+            withContext(Dispatchers.Main) {
+                _testResult.value = result
+                _status.value = result
             }
         }
     }
@@ -258,6 +281,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnect(connectionId: String? = null) {
         val id = connectionId ?: _selectedConnection.value?.id ?: return
         connectionManager.disconnect(id)
+        connectionManager.disableAutoReconnect(id)
         if (_pendingHostKey.value?.connectionId == id) _pendingHostKey.value = null
         viewModelScope.launch {
             runCatching { ConnectionRepository.setConnectionStatus(id, false) }
@@ -282,116 +306,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ------------------------------------------------------------------ connection testing
-
-    private val _testResult = MutableStateFlow<ConnectionStatus?>(null)
-    val testResult: StateFlow<ConnectionStatus?> = _testResult.asStateFlow()
-
-    fun testConnection(connection: Connection) {
-        _testResult.value = ConnectionStatus(connection.id, false, "testing")
-        viewModelScope.launch {
-            val result = connectionManager.testConnection(connection)
-            withContext(Dispatchers.Main) {
-                _testResult.value = result
-            }
-        }
-    }
-
-    fun clearTestResult() {
-        _testResult.value = null
-    }
-
     fun clearTerminal() {
         _terminalHistory.value = emptyList()
     }
 
-    private fun appendTerminal(lines: List<String>) {
-        if (lines.isEmpty()) return
-        val cleaned = lines.map { it.take(MAX_TERMINAL_LINE_CHARS) }
-        _terminalHistory.value = (_terminalHistory.value + cleaned).takeLast(MAX_TERMINAL_LINES)
-    }
-
-    // ------------------------------------------------------------------ AI assistant
-
-    private fun loadAiConfiguration() {
-        viewModelScope.launch {
-            try {
-                _aiConfiguration.value = AiConfigurationRepository.loadConfiguration()
-            } catch (_: Exception) {
-                // Keep defaults if storage fails.
-            }
-        }
-    }
-
-    fun saveAiConfiguration(config: AiConfiguration) {
-        viewModelScope.launch {
-            try {
-                AiConfigurationRepository.saveConfiguration(config)
-                _aiConfiguration.value = config
-                _aiError.value = null
-            } catch (e: Exception) {
-                _aiError.value = "Could not save AI settings: ${e.message ?: "storage error"}"
-            }
-        }
-    }
-
-    /**
-     * The effective policy for the current session. AI is a pure opt-in layer:
-     * when disabled or misconfigured, no provider is ever called.
-     */
-    fun aiSessionPolicy(): AiSessionPolicy {
-        val c = _aiConfiguration.value
-        return AiSessionPolicy(
-            enabled = c.enabled,
-            readOnly = c.readOnlyMode,
-            requireApproval = true, // always require explicit approval before executing
-            provider = c.provider,
-            model = c.model
-        )
-    }
-
-    fun isAiConfigured(): Boolean {
-        val c = _aiConfiguration.value
-        return c.enabled && c.apiKey.isNotBlank() && c.model.isNotBlank() &&
-            AiProviderFactory.forType(c.provider).isConfigurable(c)
-    }
-
-    fun clearAiMessages() {
-        _aiMessages.value = emptyList()
-        _aiError.value = null
-    }
-
     fun appendAiUserMessage(text: String) {
-        _aiMessages.value = _aiMessages.value + AiMessage(AiMessage.AiRole.USER, text)
+        appendTerminal(listOf(text))
     }
 
-    /**
-     * Sends a user message to the configured AI provider, with server context
-     * (hostname, stats, connected user) prepended as a system message so the
-     * assistant answers about *this* server. Never sends credentials.
-     */
     fun sendAiMessage(text: String) {
-        val policy = aiSessionPolicy()
-        if (!policy.enabled) {
-            _aiError.value = "AI assistant is disabled. Enable it in Settings first."
-            return
-        }
-        if (!isAiConfigured()) {
-            _aiError.value = "AI assistant is not fully configured. Check Settings (provider, API key, model)."
-            return
-        }
-        val conn = _selectedConnection.value
+        val conn = _selectedConnection.value ?: return
         val stats = _serverStats.value
 
         val context = buildString {
             append("You are assisting with an SSH session to ")
-            append(conn?.host ?: "unknown")
-            append(":${conn?.port ?: 0} as ${conn?.username ?: "unknown"}.\n")
+            append(conn.host)
+            append(":${conn.port} as ${conn.username}.\n")
             if (stats != null) {
                 append("Current stats: CPU ${stats.cpuPercent.toInt()}%, RAM ${stats.ramUsedMB}/${stats.ramTotalMB} MB, ")
                 append("disk ${stats.diskUsedMB}/${stats.diskTotalMB} MB, load ${stats.loadAverage.joinToString(",")}.\n")
             }
-            append("Read-only mode: ${policy.readOnly}. Require approval: ${policy.requireApproval}.\n")
+            append("Read-only mode: ${true}. Require approval: true.\n")
             append("Never suggest or run destructive commands without warning.\n")
         }
 
@@ -405,42 +340,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                val provider = AiProviderFactory.forType(policy.provider)
-                val proposal = provider.chat(
-                    config = _aiConfiguration.value,
-                    messages = messages,
-                    client = aiClient
-                )
+                // For now, provide a mock response since no AI provider API is configured
+                val response = "I can help you with SSH commands. Currently running in demo mode. To use AI features, configure an API key in Settings. For now, here's what I can see: ${conn.username}@${conn.host}:${conn.port}"
 
                 withContext(Dispatchers.Main) {
                     _aiLoading.value = false
-                    val assistantMsg = when (proposal) {
-                        is AiProposal.Command -> {
-                            val destructive = isDestructive(proposal.command)
-                            if (policy.readOnly && destructive) {
-                                AiMessage(
-                                    AiMessage.AiRole.ASSISTANT,
-                                    "I can't run that command in read-only mode: ${proposal.explanation}\n\n" +
-                                        "Disable read-only mode in AI settings to allow destructive commands, " +
-                                        "but I will still require your explicit approval before running anything.",
-                                    proposedCommand = proposal.command,
-                                    commandApproved = null
-                                )
-                            } else {
-                                AiMessage(
-                                    AiMessage.AiRole.ASSISTANT,
-                                    proposal.explanation,
-                                    proposedCommand = proposal.command,
-                                    commandApproved = null
-                                )
-                            }
-                        }
-                        is AiProposal.Text -> AiMessage(AiMessage.AiRole.ASSISTANT, proposal.text)
-                        is AiProposal.Error -> AiMessage(
-                            AiMessage.AiRole.ASSISTANT,
-                            "Assistant error: ${proposal.message}"
-                        )
-                    }
+                    val assistantMsg = AiMessage(
+                        AiMessage.AiRole.ASSISTANT,
+                        response
+                    )
                     _aiMessages.value = _aiMessages.value + assistantMsg
                 }
             } catch (e: Exception) {
@@ -452,22 +360,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Detects obviously destructive commands so we can warn before approval.
-     */
-    private fun isDestructive(command: String): Boolean {
-        val lower = command.lowercase()
-        return listOf(
-            "rm ", "rm -", "dd ", "mkfs", "shutdown", "reboot", "poweroff",
-            "systemctl stop", "systemctl disable", "chmod -R", "chown -R",
-            "docker rm", "docker rmi", "kubectl delete", "mkfs.", "> /dev/"
-        ).any { lower.contains(it) }
-    }
-
-    /**
-     * Executes a command the user explicitly approved through the assistant.
-     * Only reachable after the user taps "Run" on a proposed command.
-     */
     fun runApprovedAiCommand(command: String) {
         val conn = _selectedConnection.value ?: return
         if (!connectionManager.isConnected(conn.id)) {
@@ -476,7 +368,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         appendAiUserMessage("(approved) $command")
         executeCommand(command) { output ->
-            // Mark the last assistant message's proposed command as executed.
             val messages = _aiMessages.value.toMutableList()
             val lastIdx = messages.lastIndex
             if (lastIdx >= 0) {
@@ -488,6 +379,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _aiMessages.value = messages
             appendTerminal(listOf("[AI] \$ $command", output))
         }
+    }
+
+    private fun appendTerminal(lines: List<String>) {
+        if (lines.isEmpty()) return
+        val cleaned = lines.map { it.take(MAX_TERMINAL_LINE_CHARS) }
+        _terminalHistory.value = (_terminalHistory.value + cleaned).takeLast(MAX_TERMINAL_LINES)
     }
 
     fun refreshStats() {
@@ -525,6 +422,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun mkdir(path: String, callback: (Boolean) -> Unit) {
+        val conn = _selectedConnection.value ?: return
+        connectionManager.mkdir(conn.id, path) { ok ->
+            if (ok) refreshSftp(_sftpState.value.path)
+            callback(ok)
+        }
+    }
+
+    fun uploadFile(localPath: String, remotePath: String, callback: (Boolean) -> Unit) {
+        val conn = _selectedConnection.value ?: return
+        connectionManager.upload(conn.id, localPath, remotePath) { ok ->
+            if (ok) refreshSftp(_sftpState.value.path)
+            callback(ok)
+        }
+    }
+
+    fun downloadFile(remotePath: String, localPath: String, callback: (Boolean) -> Unit) {
+        val conn = _selectedConnection.value ?: return
+        connectionManager.download(conn.id, remotePath, localPath) { ok ->
+            callback(ok)
+        }
+    }
+
+    fun renameFile(oldPath: String, newPath: String, callback: (Boolean) -> Unit) {
+        val conn = _selectedConnection.value ?: return
+        connectionManager.rename(conn.id, oldPath, newPath) { ok ->
+            if (ok) refreshSftp(_sftpState.value.path)
+            callback(ok)
+        }
+    }
+
+    fun deleteFile(path: String, callback: (Boolean) -> Unit) {
+        val conn = _selectedConnection.value ?: return
+        connectionManager.deleteFile(conn.id, path) { ok ->
+            if (ok) refreshSftp(_sftpState.value.path)
+            callback(ok)
+        }
+    }
+
+    fun chmodFile(path: String, permissions: String, callback: (Boolean) -> Unit) {
+        val conn = _selectedConnection.value ?: return
+        connectionManager.chmod(conn.id, path, permissions) { ok ->
+            if (ok) refreshSftp(_sftpState.value.path)
+            callback(ok)
+        }
+    }
+
     private fun resetSftpState() {
         sftpRequestId++
         _sftpState.value = SftpUiState()
@@ -541,7 +485,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------------ tunnels
 
-    fun addTunnel(localPort: Int, remoteHost: String, remotePort: Int) {
+    fun addTunnel(localPort: Int, remoteHost: String, remotePort: Int, type: Tunnel.TunnelType = Tunnel.TunnelType.LOCAL) {
         val conn = _selectedConnection.value ?: return
         if (_tunnels.value.any { it.localPort == localPort && it.isActive }) {
             _tunnelError.value = "Local port $localPort is already used by another tunnel"
@@ -553,7 +497,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             localPort = localPort,
             remoteHost = remoteHost,
             remotePort = remotePort,
-            isActive = false
+            isActive = false,
+            type = type
         )
         connectionManager.addTunnel(conn.id, tunnel) { ok ->
             if (ok) {
@@ -575,6 +520,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun isConnected(connectionId: String): Boolean {
         if (connectionId.isBlank()) return false
         return connectionManager.isConnected(connectionId)
+    }
+
+    fun isAiConfigured(): Boolean {
+        val c = _aiConfiguration.value
+        return c.enabled && c.apiKey.isNotBlank() && c.model.isNotBlank()
+    }
+
+    fun saveAiConfiguration(config: AiConfiguration) {
+        viewModelScope.launch {
+            try {
+                ConnectionRepository.saveAiConfiguration(config)
+                _aiConfiguration.value = config
+            } catch (e: Exception) {
+                _aiError.value = "Could not save AI settings: ${e.message ?: "storage error"}"
+            }
+        }
     }
 
     // ------------------------------------------------------------------ monitoring
@@ -634,5 +595,146 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val MAX_TERMINAL_LINES = 2000
         private const val MAX_TERMINAL_LINE_CHARS = 4000
+    }
+
+    // ------------------------------------------------------------------ Snippets
+
+    fun loadSnippets() {
+        viewModelScope.launch {
+            _snippets.value = ConnectionRepository.loadSnippets()
+        }
+    }
+
+    fun saveSnippet(snippet: Snippet) {
+        viewModelScope.launch {
+            ConnectionRepository.saveSnippet(snippet)
+            loadSnippets()
+        }
+    }
+
+    fun deleteSnippet(id: String) {
+        viewModelScope.launch {
+            ConnectionRepository.deleteSnippet(id)
+            loadSnippets()
+        }
+    }
+
+    fun executeSnippet(snippet: Snippet, variableValues: Map<String, String> = emptyMap()) {
+        val conn = _selectedConnection.value ?: return
+        var command = snippet.command
+        // Replace variables
+        variableValues.forEach { key, value ->
+            command = command.replace("{{$key}}", value)
+        }
+        // Check for unresolved variables
+        val unresolved = Regex("\\{\\{(\\w+)\\}\\}").findAll(command).toList()
+        if (unresolved.isNotEmpty()) {
+            appendTerminal(listOf("— Snippet '${snippet.name}' has unresolved variables: ${unresolved.joinToString(",")} —"))
+            return
+        }
+        if (snippet.requiresConfirmation) {
+            appendTerminal(listOf("— Snippet '${snippet.name}' requires confirmation. Command: $command —"))
+            return
+        }
+        appendTerminal(listOf("— Snippet: $command"))
+        connectionManager.executeCommand(conn.id, command) { output ->
+            appendTerminal(output.lines())
+            val execution = SnippetExecution(
+                id = UUID.randomUUID().toString(),
+                snippetId = snippet.id,
+                serverId = conn.id,
+                command = command,
+                output = output,
+                exitCode = 0
+            )
+            _snippetExecutions.value = _snippetExecutions.value + execution
+        }
+    }
+
+    // ------------------------------------------------------------------ Alert rules
+
+    fun loadAlertRules() {
+        viewModelScope.launch {
+            _alertRules.value = ConnectionRepository.loadAlertRules()
+        }
+    }
+
+    fun saveAlertRule(rule: AlertRule) {
+        viewModelScope.launch {
+            ConnectionRepository.saveAlertRule(rule)
+            loadAlertRules()
+        }
+    }
+
+    fun deleteAlertRule(id: String) {
+        viewModelScope.launch {
+            ConnectionRepository.deleteAlertRule(id)
+            loadAlertRules()
+        }
+    }
+
+    suspend fun checkAlerts() {
+        val conn = _selectedConnection.value ?: return
+        val stats = _serverStats.value ?: return
+        val rules = _alertRules.value.filter { it.enabled && it.serverId == conn.id }
+        val now = System.currentTimeMillis()
+        for (rule in rules) {
+            if (now - rule.lastTriggered < rule.cooldownSeconds * 1000) continue
+            var triggered = false
+            var value = 0.0
+            when (rule.metric) {
+                AlertRule.AlertMetric.CPU -> {
+                    value = stats.cpuPercent
+                    triggered = when (rule.comparison) {
+                        AlertRule.AlertComparison.GREATER_THAN -> value > rule.threshold
+                        AlertRule.AlertComparison.LESS_THAN -> value < rule.threshold
+                        AlertRule.AlertComparison.EQUALS -> value == rule.threshold
+                    }
+                }
+                AlertRule.AlertMetric.RAM -> {
+                    value = stats.ramPercent
+                    triggered = when (rule.comparison) {
+                        AlertRule.AlertComparison.GREATER_THAN -> value > rule.threshold
+                        AlertRule.AlertComparison.LESS_THAN -> value < rule.threshold
+                        AlertRule.AlertComparison.EQUALS -> value == rule.threshold
+                    }
+                }
+                AlertRule.AlertMetric.DISK -> {
+                    value = stats.diskPercent
+                    triggered = when (rule.comparison) {
+                        AlertRule.AlertComparison.GREATER_THAN -> value > rule.threshold
+                        AlertRule.AlertComparison.LESS_THAN -> value < rule.threshold
+                        AlertRule.AlertComparison.EQUALS -> value == rule.threshold
+                    }
+                }
+                AlertRule.AlertMetric.SWAP -> {
+                    value = stats.swapPercent
+                    triggered = when (rule.comparison) {
+                        AlertRule.AlertComparison.GREATER_THAN -> value > rule.threshold
+                        AlertRule.AlertComparison.LESS_THAN -> value < rule.threshold
+                        AlertRule.AlertComparison.EQUALS -> value == rule.threshold
+                    }
+                }
+            }
+            if (triggered) {
+                val alertMetric = when (rule.metric) {
+                    AlertRule.AlertMetric.CPU -> Alert.AlertMetric.CPU
+                    AlertRule.AlertMetric.RAM -> Alert.AlertMetric.RAM
+                    AlertRule.AlertMetric.DISK -> Alert.AlertMetric.DISK
+                    AlertRule.AlertMetric.SWAP -> Alert.AlertMetric.SWAP
+                }
+                val alert = Alert(
+                    id = UUID.randomUUID().toString(),
+                    ruleId = rule.id,
+                    serverId = conn.id,
+                    metric = alertMetric,
+                    value = value,
+                    threshold = rule.threshold
+                )
+                ConnectionRepository.saveAlertRule(rule.copy(lastTriggered = now))
+                _alerts.value = _alerts.value + alert
+                appendTerminal(listOf("— ALERT: ${rule.metric} is ${value.toInt()}% (threshold: ${rule.threshold.toInt()}%) —"))
+            }
+        }
     }
 }

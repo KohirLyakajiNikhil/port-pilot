@@ -28,32 +28,44 @@ fun SettingsScreen(
     val isLoading by viewModel.aiLoading.collectAsState()
 
     // Local form state — nothing is saved until the user taps Save.
-    var enabled by remember(config.enabled) { mutableStateOf(config.enabled) }
-    var provider by remember(config.provider) { mutableStateOf(config.provider) }
-    var model by remember(config.model) { mutableStateOf(config.model) }
-    var baseUrl by remember(config.baseUrl) { mutableStateOf(config.baseUrl) }
-    var apiKey by remember(config.apiKey) { mutableStateOf(config.apiKey) }
-    var readOnly by remember(config.readOnlyMode) { mutableStateOf(config.readOnlyMode) }
+    var enabled: Boolean = config.enabled
+    var provider: AiProviderType = config.provider
+    var model: String = config.model
+    var baseUrl: String = config.baseUrl
+    var apiKey: String = config.apiKey
+    var readOnly: Boolean = config.readOnlyMode
 
     // Expand/collapse the provider dropdown.
-    var providerDropdownExpanded by remember { mutableStateOf(false) }
+    var providerDropdownExpanded: Boolean by remember { mutableStateOf(false) }
     // Expand/collapse the advanced section.
-    var advancedExpanded by remember { mutableStateOf(false) }
+    var advancedExpanded: Boolean by remember { mutableStateOf(false) }
+
+    // Sync local state when config changes
+    LaunchedEffect(config) {
+        enabled = config.enabled
+        provider = config.provider
+        model = config.model
+        baseUrl = config.baseUrl
+        apiKey = config.apiKey
+        readOnly = config.readOnlyMode
+    }
 
     // Default base URL per provider.
-    val defaultBaseUrl: String = when (provider) {
-        AiProviderType.OPENAI -> "https://api.openai.com"
-        AiProviderType.GEMINI -> "https://generativelanguage.googleapis.com"
-        AiProviderType.CLAUDE -> "https://api.anthropic.com"
-        AiProviderType.NVIDIA -> "https://integrate.api.nvidia.com"
+    val defaultBaseUrl: String = when {
+        provider == AiProviderType.OPENAI -> "https://api.openai.com"
+        provider == AiProviderType.GEMINI -> "https://generativelanguage.googleapis.com"
+        provider == AiProviderType.CLAUDE -> "https://api.anthropic.com"
+        provider == AiProviderType.NVIDIA -> "https://integrate.api.nvidia.com"
+        else -> "https://api.openai.com"
     }
 
     // Default model per provider (used as placeholder when no custom model set).
-    val defaultModel: String = when (provider) {
-        AiProviderType.OPENAI -> "gpt-4o-mini"
-        AiProviderType.GEMINI -> "gemini-1.5-pro"
-        AiProviderType.CLAUDE -> "claude-3-5-sonnet-20241022"
-        AiProviderType.NVIDIA -> "meta/llama-3.1-405b-instruct"
+    val defaultModel: String = when {
+        provider == AiProviderType.OPENAI -> "gpt-4o-mini"
+        provider == AiProviderType.GEMINI -> "gemini-1.5-pro"
+        provider == AiProviderType.CLAUDE -> "claude-3-5-sonnet-20241022"
+        provider == AiProviderType.NVIDIA -> "meta/llama-3.1-405b-instruct"
+        else -> "gpt-4o-mini"
     }
 
     // Pre-fill base URL if it's blank or matches an old provider default.

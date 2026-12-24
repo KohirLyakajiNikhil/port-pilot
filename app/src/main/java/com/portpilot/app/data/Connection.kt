@@ -19,7 +19,27 @@ data class Connection(
     val group: String = "Default",
     val tags: List<String> = emptyList(),
     val isFavorite: Boolean = false,
-    val iconRes: String? = null
+    val iconRes: String? = null,
+    // Jump host / bastion support
+    val jumpHost: String? = null,
+    val jumpPort: Int = 22,
+    val jumpUsername: String? = null,
+    val jumpAuthMethod: AuthMethod = AuthMethod.PASSWORD,
+    val jumpPassword: String? = null,
+    val jumpPrivateKey: String? = null,
+    val jumpKeyPassphrase: String? = null,
+    // Proxy support
+    val proxyHost: String? = null,
+    val proxyPort: Int = 0,
+    val proxyUsername: String? = null,
+    val proxyPassword: String? = null,
+    // Auto-reconnection
+    val autoReconnect: Boolean = false,
+    val maxReconnectAttempts: Int = 5,
+    val reconnectDelaySeconds: Int = 10,
+    // Advanced
+    val compression: Boolean = false,
+    val compressionLevel: Int = 6
 ) {
     enum class AuthMethod { PASSWORD, SSH_KEY }
 }
@@ -56,11 +76,23 @@ data class ServerStats(
     val diskPercent: Double,
     val loadAverage: List<Double>,
     val processCount: Int,
+    val swapTotalMB: Long = 0,
+    val swapUsedMB: Long = 0,
+    val swapPercent: Double = 0.0,
+    val networkRxBytes: Long = 0,
+    val networkTxBytes: Long = 0,
+    val services: List<ServiceStatus> = emptyList(),
     val timestamp: Long = System.currentTimeMillis()
 ) {
     val ramFreeMB: Long get() = ramTotalMB - ramUsedMB
     val diskFreeMB: Long get() = diskTotalMB - diskUsedMB
 }
+
+data class ServiceStatus(
+    val name: String,
+    val isRunning: Boolean,
+    val description: String? = null
+)
 
 data class SftpFile(
     val name: String,
@@ -70,7 +102,8 @@ data class SftpFile(
     val permissions: String = "",
     val owner: String = "",
     val group: String = "",
-    val modifiedAt: Long = 0
+    val modifiedAt: Long = 0,
+    val symlinkTarget: String? = null
 )
 
 data class SftpUiState(
@@ -85,5 +118,111 @@ data class Tunnel(
     val localPort: Int,
     val remoteHost: String,
     val remotePort: Int,
-    val isActive: Boolean = false
+    val isActive: Boolean = false,
+    val type: TunnelType = TunnelType.LOCAL
+) {
+    enum class TunnelType { LOCAL, REMOTE, DYNAMIC }
+}
+
+data class Snippet(
+    val id: String,
+    val name: String,
+    val command: String,
+    val category: String,
+    val isFavorite: Boolean = false,
+    val variables: List<String> = emptyList(),
+    val isGlobal: Boolean = true,
+    val serverId: String? = null,
+    val requiresConfirmation: Boolean = false
 )
+
+data class SnippetExecution(
+    val id: String,
+    val snippetId: String,
+    val serverId: String,
+    val command: String,
+    val output: String,
+    val exitCode: Int,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class AlertRule(
+    val id: String,
+    val serverId: String,
+    val metric: AlertMetric,
+    val threshold: Double,
+    val comparison: AlertComparison,
+    val enabled: Boolean = true,
+    val cooldownSeconds: Int = 300,
+    val lastTriggered: Long = 0
+) {
+    enum class AlertMetric { CPU, RAM, DISK, SWAP }
+    enum class AlertComparison { GREATER_THAN, LESS_THAN, EQUALS }
+}
+
+data class Alert(
+    val id: String,
+    val ruleId: String,
+    val serverId: String,
+    val metric: AlertMetric,
+    val value: Double,
+    val threshold: Double,
+    val timestamp: Long = System.currentTimeMillis(),
+    val acknowledged: Boolean = false
+) {
+    enum class AlertMetric { CPU, RAM, DISK, SWAP }
+}
+
+// ------------------------------------------------------------------ AI Configuration
+
+enum class AiProviderType {
+    OPENAI("OpenAI", "api.openai.com"),
+    GEMINI("Google Gemini", "generativelanguage.googleapis.com"),
+    CLAUDE("Anthropic Claude", "api.anthropic.com"),
+    NVIDIA("NVIDIA NIM", "integrate.api.nvidia.com");
+
+    val label: String
+    val host: String
+
+    constructor(label: String, host: String) {
+        this.label = label
+        this.host = host
+    }
+}
+
+data class AiConfiguration(
+    val enabled: Boolean = false,
+    val provider: AiProviderType = AiProviderType.OPENAI,
+    val model: String = "gpt-4o-mini",
+    val baseUrl: String = "",
+    val apiKey: String = "",
+    val readOnlyMode: Boolean = true,
+    val temperature: Double = 0.3,
+    val maxTokens: Int = 1024,
+    val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        val DEFAULT_SYSTEM_PROMPT = """
+            You are Port Pilot's AI server assistant. You help users with SSH
+            connections, Linux command lines, system logs, Docker, and
+            infrastructure troubleshooting.
+
+            Safety rules (never break these):
+            1. Never silently execute commands. Always propose a command first,
+               explain what it does, and wait for the user to approve it.
+            2. Prefer read-only diagnostics (ps, df, free, top, journalctl,
+               systemctl status, ls, cat, grep) over destructive commands.
+            3. Warn before any destructive command (rm, dd, mkfs, shutdown,
+               reboot, systemctl stop/disable, chmod -R, chown -R,
+               docker rm/rmi, kubectl delete).
+            4. Never ask for or repeat passwords, private keys, SSH keys, or
+               API keys.
+            5. If you are unsure, say so and suggest safer investigation steps.
+            6. Keep answers concise and actionable.
+            7. When you propose a shell command, wrap it in a code block and
+               prefix it with $ so it can be copied and approved.
+            """.trimIndent()
+    }
+}

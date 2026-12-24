@@ -16,6 +16,9 @@ import org.json.JSONObject
 import java.util.UUID
 
 private val Context.connectionsDataStore: DataStore<Preferences> by preferencesDataStore(name = "connections_datastore")
+private val Context.snippetsDataStore: DataStore<Preferences> by preferencesDataStore(name = "snippets_datastore")
+private val Context.alertsDataStore: DataStore<Preferences> by preferencesDataStore(name = "alerts_datastore")
+private val Context.aiConfigDataStore: DataStore<Preferences> by preferencesDataStore(name = "ai_config_datastore")
 
 /**
  * Local, offline-first connection storage.
@@ -33,6 +36,10 @@ object ConnectionRepository {
     private val LAST_ACTIVE_KEY = stringPreferencesKey("last_active_connection_id")
 
     fun initialize(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    suspend fun initializeAI(context: Context) {
         appContext = context.applicationContext
     }
 
@@ -125,13 +132,12 @@ object ConnectionRepository {
                 result.add(connectionFromJson(obj))
             }
         } catch (_: Exception) {
-            // Keep whatever parsed successfully. We never overwrite unparseable data here.
         }
         return result to legacyPlaintextSecrets
     }
 
     private fun hasLegacyPlaintextSecret(obj: JSONObject): Boolean {
-        return listOf("password", "privateKey", "keyPassphrase").any { field ->
+        return listOf("password", "privateKey", "keyPassphrase", "jumpPassword", "jumpPrivateKey", "jumpKeyPassphrase", "proxyPassword").any { field ->
             val value = obj.optString(field)
             value.isNotEmpty() && !CredentialCipher.isEncrypted(value)
         }
@@ -158,6 +164,22 @@ object ConnectionRepository {
             put("tags", JSONArray(c.tags))
             put("isFavorite", c.isFavorite)
             put("iconRes", c.iconRes ?: "")
+            put("jumpHost", c.jumpHost ?: "")
+            put("jumpPort", c.jumpPort)
+            put("jumpUsername", c.jumpUsername ?: "")
+            put("jumpAuthMethod", c.jumpAuthMethod.name)
+            put("jumpPassword", CredentialCipher.encrypt(c.jumpPassword) ?: "")
+            put("jumpPrivateKey", CredentialCipher.encrypt(c.jumpPrivateKey) ?: "")
+            put("jumpKeyPassphrase", CredentialCipher.encrypt(c.jumpKeyPassphrase) ?: "")
+            put("proxyHost", c.proxyHost ?: "")
+            put("proxyPort", c.proxyPort)
+            put("proxyUsername", c.proxyUsername ?: "")
+            put("proxyPassword", CredentialCipher.encrypt(c.proxyPassword) ?: "")
+            put("autoReconnect", c.autoReconnect)
+            put("maxReconnectAttempts", c.maxReconnectAttempts)
+            put("reconnectDelaySeconds", c.reconnectDelaySeconds)
+            put("compression", c.compression)
+            put("compressionLevel", c.compressionLevel)
         }
     }
 
@@ -185,19 +207,29 @@ object ConnectionRepository {
                 if (arr == null) emptyList() else (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
             }.getOrDefault(emptyList()),
             isFavorite = obj.optBoolean("isFavorite", false),
-            iconRes = obj.optString("iconRes").ifBlank { null }
+            iconRes = obj.optString("iconRes").ifBlank { null },
+            jumpHost = obj.optString("jumpHost").ifBlank { null },
+            jumpPort = obj.optInt("jumpPort", 22),
+            jumpUsername = obj.optString("jumpUsername").ifBlank { null },
+            jumpAuthMethod = runCatching { Connection.AuthMethod.valueOf(obj.optString("jumpAuthMethod", "PASSWORD")) }
+                .getOrDefault(Connection.AuthMethod.PASSWORD),
+            jumpPassword = CredentialCipher.decrypt(obj.optString("jumpPassword").ifBlank { null }),
+            jumpPrivateKey = CredentialCipher.decrypt(obj.optString("jumpPrivateKey").ifBlank { null }),
+            jumpKeyPassphrase = CredentialCipher.decrypt(obj.optString("jumpKeyPassphrase").ifBlank { null }),
+            proxyHost = obj.optString("proxyHost").ifBlank { null },
+            proxyPort = obj.optInt("proxyPort", 0),
+            proxyUsername = obj.optString("proxyUsername").ifBlank { null },
+            proxyPassword = CredentialCipher.decrypt(obj.optString("proxyPassword").ifBlank { null }),
+            autoReconnect = obj.optBoolean("autoReconnect", false),
+            maxReconnectAttempts = obj.optInt("maxReconnectAttempts", 5),
+            reconnectDelaySeconds = obj.optInt("reconnectDelaySeconds", 10),
+            compression = obj.optBoolean("compression", false),
+            compressionLevel = obj.optInt("compressionLevel", 6).coerceIn(1, 9)
         )
     }
 
     // ------------------------------------------------------------------ import / export
 
-    /**
-     * Exports all connections as a JSON string. Secrets are encrypted at rest
-     * (via [CredentialCipher]), so the exported blob is safe to share as long as
-     * the recipient's device holds the same Android Keystore-bound key — which
-     * it won't, so secrets will be opaque on another device. The user must
-     * re-enter credentials on import.
-     */
     suspend fun exportConnections(): String = withContext(Dispatchers.IO) {
         mutex.withLock {
             val (connections, _) = readConnections()
@@ -207,12 +239,6 @@ object ConnectionRepository {
         }
     }
 
-    /**
-     * Imports connections from a JSON string. Encrypted secrets are preserved
-     * as-is (they can only be decrypted by the original device's Keystore), so
-     * imported connections will have opaque credentials until the user re-enters
-     * them. New IDs are assigned to avoid collisions with existing connections.
-     */
     suspend fun importConnections(json: String): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
             val existing = readConnections().first
@@ -231,21 +257,217 @@ object ConnectionRepository {
                     }
                     val sanitized = conn.copy(
                         id = newId,
-                        // Secrets travel encrypted but are bound to the original
-                        // device's Keystore, so clear them so the user re-enters.
                         password = null,
                         privateKey = null,
                         keyPassphrase = null,
+                        jumpPassword = null,
+                        jumpPrivateKey = null,
+                        jumpKeyPassphrase = null,
+                        proxyPassword = null,
                         isConnected = false,
                         lastConnected = 0
                     )
                     writeConnections(existing + sanitized)
                     imported++
                 } catch (_: Exception) {
-                    // Skip unparseable entries; keep what we can.
                 }
             }
             imported
         }
+    }
+
+    // ------------------------------------------------------------------ Snippets
+
+    private val SNIPPETS_KEY = stringPreferencesKey("snippets_json")
+
+    suspend fun saveSnippet(snippet: Snippet) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = readSnippets().first.filter { it.id != snippet.id }
+            writeSnippets(existing + snippet)
+        }
+    }
+
+    suspend fun loadSnippets(): List<Snippet> = withContext(Dispatchers.IO) {
+        mutex.withLock { readSnippets().first }
+    }
+
+    suspend fun deleteSnippet(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = readSnippets().first.filter { it.id != id }
+            writeSnippets(existing)
+        }
+    }
+
+    private suspend fun readSnippets(): Pair<List<Snippet>, Boolean> {
+        val raw = requireContext().snippetsDataStore.data.first()[SNIPPETS_KEY] ?: return emptyList<Snippet>() to false
+        val result = mutableListOf<Snippet>()
+        try {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                result.add(snippetFromJson(array.getJSONObject(i)))
+            }
+        } catch (_: Exception) {
+        }
+        return result to false
+    }
+
+    private suspend fun writeSnippets(snippets: List<Snippet>) {
+        val array = JSONArray()
+        snippets.forEach { array.put(snippetToJson(it)) }
+        requireContext().snippetsDataStore.edit { settings ->
+            settings[SNIPPETS_KEY] = array.toString()
+        }
+    }
+
+    private fun snippetToJson(s: Snippet): JSONObject {
+        return JSONObject().apply {
+            put("id", s.id)
+            put("name", s.name)
+            put("command", s.command)
+            put("category", s.category)
+            put("isFavorite", s.isFavorite)
+            put("variables", JSONArray(s.variables))
+            put("isGlobal", s.isGlobal)
+            put("serverId", s.serverId ?: "")
+            put("requiresConfirmation", s.requiresConfirmation)
+        }
+    }
+
+    private fun snippetFromJson(obj: JSONObject): Snippet {
+        return Snippet(
+            id = obj.optString("id"),
+            name = obj.optString("name"),
+            command = obj.optString("command"),
+            category = obj.optString("category"),
+            isFavorite = obj.optBoolean("isFavorite", false),
+            variables = runCatching {
+                val arr = obj.optJSONArray("variables")
+                if (arr == null) emptyList() else (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+            }.getOrDefault(emptyList()),
+            isGlobal = obj.optBoolean("isGlobal", true),
+            serverId = obj.optString("serverId").ifBlank { null },
+            requiresConfirmation = obj.optBoolean("requiresConfirmation", false)
+        )
+    }
+
+    // ------------------------------------------------------------------ AI Configuration
+
+    private val AI_CONFIG_KEY = stringPreferencesKey("ai_config_json")
+
+    suspend fun saveAiConfiguration(config: AiConfiguration) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val json = JSONObject().apply {
+                put("enabled", config.enabled)
+                put("provider", config.provider.name)
+                put("model", config.model)
+                put("baseUrl", config.baseUrl)
+                put("apiKey", CredentialCipher.encrypt(config.apiKey) ?: "")
+                put("readOnlyMode", config.readOnlyMode)
+                put("temperature", config.temperature)
+                put("maxTokens", config.maxTokens)
+                put("systemPrompt", config.systemPrompt)
+                put("createdAt", config.createdAt)
+                put("updatedAt", System.currentTimeMillis())
+            }
+            requireContext().aiConfigDataStore.edit { settings ->
+                settings[AI_CONFIG_KEY] = json.toString()
+            }
+        }
+    }
+
+    suspend fun loadAiConfiguration(): AiConfiguration = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val raw = requireContext().aiConfigDataStore.data.first()[AI_CONFIG_KEY] ?: return@withLock AiConfiguration()
+            try {
+                val json = JSONObject(raw)
+                AiConfiguration(
+                    enabled = json.optBoolean("enabled", false),
+                    provider = runCatching { AiProviderType.valueOf(json.optString("provider", "OPENAI")) }
+                        .getOrDefault(AiProviderType.OPENAI),
+                    model = json.optString("model", "gpt-4o-mini"),
+                    baseUrl = json.optString("baseUrl", ""),
+                    apiKey = CredentialCipher.decrypt(json.optString("apiKey").ifBlank { null }) ?: "",
+                    readOnlyMode = json.optBoolean("readOnlyMode", true),
+                    temperature = json.optDouble("temperature", 0.3),
+                    maxTokens = json.optInt("maxTokens", 1024),
+                    systemPrompt = json.optString("systemPrompt", AiConfiguration.DEFAULT_SYSTEM_PROMPT),
+                    createdAt = json.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = json.optLong("updatedAt", System.currentTimeMillis())
+                )
+            } catch (_: Exception) {
+                AiConfiguration()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Alert rules
+
+    private val ALERTS_KEY = stringPreferencesKey("alerts_json")
+
+    suspend fun saveAlertRule(rule: AlertRule) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = readAlertRules().first.filter { it.id != rule.id }
+            writeAlertRules(existing + rule)
+        }
+    }
+
+    suspend fun loadAlertRules(): List<AlertRule> = withContext(Dispatchers.IO) {
+        mutex.withLock { readAlertRules().first }
+    }
+
+    suspend fun deleteAlertRule(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = readAlertRules().first.filter { it.id != id }
+            writeAlertRules(existing)
+        }
+    }
+
+    private suspend fun readAlertRules(): Pair<List<AlertRule>, Boolean> {
+        val raw = requireContext().alertsDataStore.data.first()[ALERTS_KEY] ?: return emptyList<AlertRule>() to false
+        val result = mutableListOf<AlertRule>()
+        try {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                result.add(alertRuleFromJson(array.getJSONObject(i)))
+            }
+        } catch (_: Exception) {
+        }
+        return result to false
+    }
+
+    private suspend fun writeAlertRules(rules: List<AlertRule>) {
+        val array = JSONArray()
+        rules.forEach { array.put(alertRuleToJson(it)) }
+        requireContext().alertsDataStore.edit { settings ->
+            settings[ALERTS_KEY] = array.toString()
+        }
+    }
+
+    private fun alertRuleToJson(r: AlertRule): JSONObject {
+        return JSONObject().apply {
+            put("id", r.id)
+            put("serverId", r.serverId)
+            put("metric", r.metric.name)
+            put("threshold", r.threshold)
+            put("comparison", r.comparison.name)
+            put("enabled", r.enabled)
+            put("cooldownSeconds", r.cooldownSeconds)
+            put("lastTriggered", r.lastTriggered)
+        }
+    }
+
+    private fun alertRuleFromJson(obj: JSONObject): AlertRule {
+        return AlertRule(
+            id = obj.optString("id"),
+            serverId = obj.optString("serverId"),
+            metric = runCatching { AlertRule.AlertMetric.valueOf(obj.optString("metric", "CPU")) }
+                .getOrDefault(AlertRule.AlertMetric.CPU),
+            threshold = obj.optDouble("threshold", 90.0),
+            comparison = runCatching { AlertRule.AlertComparison.valueOf(obj.optString("comparison", "GREATER_THAN")) }
+                .getOrDefault(AlertRule.AlertComparison.GREATER_THAN),
+            enabled = obj.optBoolean("enabled", true),
+            cooldownSeconds = obj.optInt("cooldownSeconds", 300),
+            lastTriggered = obj.optLong("lastTriggered", 0)
+        )
     }
 }
