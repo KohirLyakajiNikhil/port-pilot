@@ -56,26 +56,59 @@ jobs:
           echo "Debug APK:   $DEBUG_APK  ($(du -h "$DEBUG_APK" | cut -f1))"
           echo "Release APK: $RELEASE_APK  ($(du -h "$RELEASE_APK" | cut -f1))"
 
+      - name: Generate release notes
+        id: releasenotes
+        run: |
+          # Find the previous release's target commit to build a changelog against it.
+          PREV_SHA=""
+          if curl -sSL -H "User-Agent: port-pilot-ci" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-dev" \
+            | grep -q '"target_commitish"'; then
+            PREV_SHA=$(curl -sSL -H "User-Agent: port-pilot-ci" \
+              "https://api.github.com/repos/${{ github.repository }}/releases/tags/latest-dev" \
+              | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('target_commitish',''))" 2>/dev/null || true)
+          fi
+
+          echo "Previous release commit: ${PREV_SHA:-none}"
+
+          if [ -n "$PREV_SHA" ] && [ "$PREV_SHA" != "${{ github.sha }}" ]; then
+            RANGE="${PREV_SHA}..HEAD"
+          else
+            RANGE="HEAD~10..HEAD"
+          fi
+
+          {
+            echo "## Port Pilot v${{ steps.appver.outputs.name }} (build ${{ steps.appver.outputs.code }})"
+            echo ""
+            echo "Automated build from \`${{ github.sha }}\`"
+            echo ""
+            echo "### Changes since previous release"
+            echo ""
+            git log "$RANGE" --pretty=format:"- %s (%h)" --no-merges || true
+            echo ""
+            echo "### Downloads"
+            echo "- **\`app-debug.apk\`** — Debug build"
+            echo "- **\`app-release.apk\`** — Release build (signed with debug keystore)"
+            echo ""
+            echo "### Build info"
+            echo "- versionCode: ${{ steps.appver.outputs.code }}"
+            echo "- versionName: ${{ steps.appver.outputs.name }}"
+            echo "- debug_sha256: \${{ steps.verify.outputs.debug_sha256 }}"
+            echo "- release_sha256: \${{ steps.verify.outputs.release_sha256 }}"
+          } > release-notes.md
+
+          cat release-notes.md
+          echo "body<<EOF" >> "$GITHUB_OUTPUT"
+          cat release-notes.md >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
       - name: Upload APK to Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-dev
           target_commitish: ${{ github.sha }}
           name: Port Pilot v${{ steps.appver.outputs.name }} (build ${{ steps.appver.outputs.code }})
-          body: |
-            ## Port Pilot v${{ steps.appver.outputs.name }}
-
-            Automated build from ${{ github.sha }}
-
-            ### Downloads
-            - **`app-debug.apk`** — Debug build
-            - **`app-release.apk`** — Release build (signed with debug keystore)
-
-            ### Build info
-            - versionCode: ${{ steps.appver.outputs.code }}
-            - versionName: ${{ steps.appver.outputs.name }}
-            - debug_sha256: ${{ steps.verify.outputs.debug_sha256 }}
-            - release_sha256: ${{ steps.verify.outputs.release_sha256 }}
+          body: ${{ steps.releasenotes.outputs.body }}
           files: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/app-release.apk
