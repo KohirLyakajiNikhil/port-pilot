@@ -459,23 +459,13 @@ private fun ProviderDropdown(
     onSelect: (AiProviderType) -> Unit,
     onToggle: (Boolean) -> Unit
 ) {
-    var localExpanded by remember { mutableStateOf(expanded) }
-
-    // Keep localExpanded in sync with external expanded changes
-    LaunchedEffect(expanded) {
-        localExpanded = expanded
-    }
-
     Column {
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable {
-                    localExpanded = !localExpanded
-                    onToggle(localExpanded)
-                }
+                .clickable { onToggle(!expanded) }
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
@@ -490,7 +480,7 @@ private fun ProviderDropdown(
                 )
                 Icon(
                     painter = painterResource(
-                        if (localExpanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
+                        if (expanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
                     ),
                     contentDescription = "Toggle provider dropdown",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -498,7 +488,7 @@ private fun ProviderDropdown(
             }
         }
 
-        if (localExpanded) {
+        if (expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -511,7 +501,6 @@ private fun ProviderDropdown(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                localExpanded = false
                                 onToggle(false)
                                 onSelect(type)
                             },

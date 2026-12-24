@@ -89,7 +89,9 @@ fun AiChatScreen(
     }
 
     LaunchedEffect(messages.size) {
-        listState.scrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty()) {
+            listState.scrollToItem(messages.lastIndex)
+        }
     }
 
     val errorMsg = error
