@@ -105,7 +105,9 @@ fun SftpScreen(
         }
 
         Box(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             when {
@@ -128,7 +130,9 @@ fun SftpScreen(
                 }
 
                 else -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                         items(
                             items = state.files,
                             key = { file -> "${file.path}|${file.name}" }

@@ -42,20 +42,22 @@ fun TerminalScreen(
 
     val connId = connection?.id ?: ""
 
-    // Feed incoming SSH output through the ANSI parser into the terminal model.
+    // Process incoming shell output through the ANSI parser.
+    // Use a LaunchedEffect keyed on shellOutput to avoid recomposition loops.
     LaunchedEffect(shellOutput) {
         val output = shellOutput
-        if (output != null) {
+        if (output != null && output.isNotEmpty()) {
             output.forEach { ch ->
                 parser.feed(ch, model)
             }
-            viewModel.appendShellOutput(null) // consume
         }
+        // Mark output as consumed after processing
+        viewModel.appendShellOutput("")
     }
 
     // Start shell when a connection becomes available.
     LaunchedEffect(connId, isConnected) {
-        if (isConnected && connection != null && !viewModel.isShellOpen(connId)) {
+        if (isConnected && connection != null) {
             viewModel.startShell(connId) { output ->
                 viewModel.appendShellOutput(output)
             }
@@ -77,11 +79,6 @@ fun TerminalScreen(
             Row {
                 IconButton(onClick = { viewModel.clearTerminal() }) {
                     Icon(painter = painterResource(R.drawable.ic_delete_sweep), contentDescription = "Clear")
-                }
-                if (isShellOpen) {
-                    IconButton(onClick = { viewModel.closeShell(connId); isShellOpen = false }) {
-                        Icon(painter = painterResource(R.drawable.ic_link_off), contentDescription = "Disconnect shell")
-                    }
                 }
             }
         }

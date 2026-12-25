@@ -23,9 +23,8 @@ import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.terminal.TerminalScreen
-import com.portpilot.app.ui.AiChatScreen
 enum class AppScreen {
-    Connections, Terminal, Stats, SFTP, Tunnels, Settings, AIChat
+    Connections, Terminal, Stats, SFTP, Tunnels, Settings
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -35,14 +34,12 @@ fun AppRoot() {
     var selectedScreen by rememberSaveable { mutableStateOf(AppScreen.Connections) }
     var editorOpen by rememberSaveable { mutableStateOf(false) }
     var editingConnection by remember { mutableStateOf<Connection?>(null) }
-    var aiChatConnection by remember { mutableStateOf<Connection?>(null) }
 
     val connections by viewModel.connections.collectAsState()
     val selectedConnection by viewModel.selectedConnection.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val pendingHostKey by viewModel.pendingHostKey.collectAsState()
 
-    val aiConfigured by viewModel.aiConfigured.collectAsState()
     val connectedConn = connections.firstOrNull { it.id == selectedConnection?.id && it.isConnected }
         ?: connections.firstOrNull { it.isConnected }
 
@@ -63,7 +60,6 @@ fun AppRoot() {
                     AppScreen.SFTP -> "Files"
                     AppScreen.Tunnels -> "Tunnels"
                     AppScreen.Settings -> "Settings"
-                    AppScreen.AIChat -> "AI Chat"
                 },
                 connectedConnection = connectedConn,
                 onConnectionClick = {
@@ -84,8 +80,7 @@ fun AppRoot() {
                 onScreenClick = { screen ->
                     selectedScreen = screen
                     closeEditor()
-                },
-                showAi = aiConfigured
+                }
             )
         },
         floatingActionButton = {
@@ -160,16 +155,6 @@ fun AppRoot() {
                 )
 
                 AppScreen.Settings -> SettingsScreen(
-                    viewModel = viewModel,
-                    modifier = Modifier.padding(padding),
-                    onOpenChat = {
-                        aiChatConnection = selectedConnection
-                        selectedScreen = AppScreen.AIChat
-                    }
-                )
-
-                AppScreen.AIChat -> AiChatScreen(
-                    connectionName = aiChatConnection?.name,
                     viewModel = viewModel,
                     modifier = Modifier.padding(padding)
                 )
@@ -320,8 +305,7 @@ fun PortPilotTopBar(
 @Composable
 fun PortPilotBottomNav(
     selectedScreen: AppScreen,
-    onScreenClick: (AppScreen) -> Unit,
-    showAi: Boolean = false
+    onScreenClick: (AppScreen) -> Unit
 ) {
     NavigationBar(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -377,15 +361,6 @@ fun PortPilotBottomNav(
             onClick = { onScreenClick(AppScreen.Settings) },
             colors = itemColors
         )
-        if (showAi) {
-            NavigationBarItem(
-                icon = { Icon(painter = painterResource(R.drawable.ic_key), contentDescription = "AI Chat") },
-                label = { NavLabel("AI Chat") },
-                selected = selectedScreen == AppScreen.AIChat,
-                onClick = { onScreenClick(AppScreen.AIChat) },
-                colors = itemColors
-            )
-        }
     }
 }
 
