@@ -160,7 +160,7 @@ fun SettingsScreen(
             SettingsRow(
                 icon = painterResource(R.drawable.ic_info),
                 title = "Version",
-                subtitle = "Port Pilot 1.3.0 (build 4)",
+                subtitle = "Port Pilot 1.3.1 (build 5)",
                 onClick = { }
             )
             Divider(modifier = Modifier.padding(vertical = 4.dp))

@@ -104,6 +104,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _testResult = MutableStateFlow<ConnectionStatus?>(null)
     val testResult: StateFlow<ConnectionStatus?> = _testResult.asStateFlow()
 
+    private val _settings = MutableStateFlow<AppSettings>(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
     private var statsJob: Job? = null
     private var statsInFlight = false
     private var sftpRequestId = 0L
@@ -906,9 +909,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ------------------------------------------------------------------ Settings
-
-    private val _settings = MutableStateFlow<AppSettings>(AppSettings())
-    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     fun loadSettings() {
         viewModelScope.launch {

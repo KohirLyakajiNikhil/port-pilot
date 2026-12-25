@@ -6,10 +6,31 @@
 
 ---
 
-## Port Pilot v1.3.0 (build 4) — latest-dev [commit `5813a5f`]
+## Port Pilot v1.3.1 (build 5) — latest-dev
 
-**CI run:** pending  
 **Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Startup crash in v1.3.0** — `AppViewModel.loadSettings()` was called from `init` before the `_settings` `MutableStateFlow` field was initialized, throwing a `NullPointerException` on app launch. The settings flow is now declared with the other state flows.
+- **Theme setting now applies immediately** — the saved Theme setting (System / Light / Dark) is read from ViewModel settings instead of being hardcoded to `"System"` in `MainActivity`.
+
+### Changed
+
+- **Version bump** — `versionCode = 5`, `versionName = "1.3.1"`.
+
+---
+
+## Port Pilot v1.3.0 (build 4) — latest-dev [commit `940cd03`]
+
+**CI run:** success  
+**Assets:** app-debug.apk, app-release.apk
+
+### New: Functional Settings
+
+- Theme, terminal font size, connect timeout, keep-alive interval, auto-reconnect, host key checking, and default terminal type are wired to `AppViewModel` and persisted in DataStore
+- Settings load on app start
+- Version display in About updated
 
 ### New: Real Interactive Terminal (VT100 / xterm-256color)
 
