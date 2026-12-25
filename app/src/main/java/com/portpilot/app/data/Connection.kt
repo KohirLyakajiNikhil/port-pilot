@@ -251,6 +251,18 @@ sealed class BackupResult {
     object InProgress : BackupResult()
 }
 
+// ------------------------------------------------------------------ Settings
+
+data class AppSettings(
+    val theme: String = "System",           // "System", "Light", "Dark"
+    val terminalFontSize: String = "Medium", // "Small", "Medium", "Large"
+    val connectTimeoutSeconds: Int = 15,
+    val keepAliveSeconds: Int = 30,
+    val autoReconnect: Boolean = false,
+    val hostKeyChecking: String = "Ask on first connect", // "Ask on first connect", "Always accept", "Always reject"
+    val defaultTerminalType: String = "xterm-256color"
+)
+
 // ------------------------------------------------------------------ Docker / Kubernetes
 
 data class DockerContainer(

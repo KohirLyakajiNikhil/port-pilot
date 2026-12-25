@@ -26,6 +26,7 @@ import com.portpilot.app.data.DockerContainer
 import com.portpilot.app.data.DockerImage
 import com.portpilot.app.data.BackupRecord
 import com.portpilot.app.data.BackupResult
+import com.portpilot.app.data.AppSettings
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
 import kotlinx.coroutines.Job
@@ -113,6 +114,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         loadConnections()
         loadSnippets()
         loadAlertRules()
+        loadSettings()
     }
 
     fun loadConnections() {
@@ -900,6 +902,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _alerts.value = _alerts.value + alert
                 appendTerminal(listOf("— ALERT: ${rule.metric} is ${value.toInt()}% (threshold: ${rule.threshold.toInt()}%) —"))
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ Settings
+
+    private val _settings = MutableStateFlow<AppSettings>(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    fun loadSettings() {
+        viewModelScope.launch {
+            _settings.value = ConnectionRepository.loadSettings()
+        }
+    }
+
+    fun saveSettings(settings: AppSettings) {
+        viewModelScope.launch {
+            ConnectionRepository.saveSettings(settings)
+            _settings.value = settings
         }
     }
 }

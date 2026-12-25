@@ -15,6 +15,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
+import com.portpilot.app.data.AppSettings
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -22,6 +23,8 @@ fun SettingsScreen(
     viewModel: AppViewModel,
     modifier: Modifier = Modifier
 ) {
+    val settings by viewModel.settings.collectAsState()
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -39,16 +42,20 @@ fun SettingsScreen(
         SettingsSection(title = "Appearance") {
             SettingDropdown(
                 label = "Theme",
-                value = "System",
+                value = settings.theme,
                 items = listOf("System", "Light", "Dark"),
-                onSelect = { }
+                onSelect = { value ->
+                    viewModel.saveSettings(settings.copy(theme = value))
+                }
             )
             Spacer(modifier = Modifier.height(16.dp))
             SettingDropdown(
                 label = "Terminal font size",
-                value = "Medium",
+                value = settings.terminalFontSize,
                 items = listOf("Small", "Medium", "Large"),
-                onSelect = { }
+                onSelect = { value ->
+                    viewModel.saveSettings(settings.copy(terminalFontSize = value))
+                }
             )
         }
 
@@ -58,14 +65,20 @@ fun SettingsScreen(
         SettingsSection(title = "Connection Defaults") {
             SettingTextField(
                 label = "Connect timeout (seconds)",
-                value = "15",
-                onValueChange = { }
+                value = settings.connectTimeoutSeconds.toString(),
+                onValueChange = { value ->
+                    val intValue = value.toIntOrNull() ?: 15
+                    viewModel.saveSettings(settings.copy(connectTimeoutSeconds = intValue.coerceIn(5, 120)))
+                }
             )
             Spacer(modifier = Modifier.height(16.dp))
             SettingTextField(
                 label = "Keep-alive interval (seconds)",
-                value = "30",
-                onValueChange = { }
+                value = settings.keepAliveSeconds.toString(),
+                onValueChange = { value ->
+                    val intValue = value.toIntOrNull() ?: 30
+                    viewModel.saveSettings(settings.copy(keepAliveSeconds = intValue.coerceIn(0, 600)))
+                }
             )
             Spacer(modifier = Modifier.height(16.dp))
             Row(
@@ -78,10 +91,11 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.weight(1f))
-                var autoReconnect by remember { mutableStateOf(false) }
                 Switch(
-                    checked = autoReconnect,
-                    onCheckedChange = { autoReconnect = it },
+                    checked = settings.autoReconnect,
+                    onCheckedChange = { checked ->
+                        viewModel.saveSettings(settings.copy(autoReconnect = checked))
+                    },
                     colors = SwitchDefaults.colors(
                         uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                         checkedTrackColor = MaterialTheme.colorScheme.primary
@@ -96,16 +110,20 @@ fun SettingsScreen(
         SettingsSection(title = "SSH") {
             SettingDropdown(
                 label = "Host key checking",
-                value = "Ask on first connect",
+                value = settings.hostKeyChecking,
                 items = listOf("Ask on first connect", "Always accept", "Always reject"),
-                onSelect = { }
+                onSelect = { value ->
+                    viewModel.saveSettings(settings.copy(hostKeyChecking = value))
+                }
             )
             Spacer(modifier = Modifier.height(16.dp))
             SettingDropdown(
                 label = "Default terminal type (TERM)",
-                value = "xterm-256color",
+                value = settings.defaultTerminalType,
                 items = listOf("xterm-256color", "xterm", "vt100", "ansi"),
-                onSelect = { }
+                onSelect = { value ->
+                    viewModel.saveSettings(settings.copy(defaultTerminalType = value))
+                }
             )
         }
 
@@ -142,7 +160,7 @@ fun SettingsScreen(
             SettingsRow(
                 icon = painterResource(R.drawable.ic_info),
                 title = "Version",
-                subtitle = "Port Pilot 1.2.0 (build 3)",
+                subtitle = "Port Pilot 1.3.0 (build 4)",
                 onClick = { }
             )
             Divider(modifier = Modifier.padding(vertical = 4.dp))
@@ -233,6 +251,11 @@ private fun SettingDropdown(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(value) }
+
+    // Sync selected with the passed-in value (from ViewModel)
+    LaunchedEffect(value) {
+        selected = value
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth()

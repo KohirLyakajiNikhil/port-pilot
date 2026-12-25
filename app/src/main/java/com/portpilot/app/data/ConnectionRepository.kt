@@ -478,6 +478,47 @@ object ConnectionRepository {
         )
     }
 
+    // ------------------------------------------------------------------ Settings
+
+    private val SETTINGS_KEY = stringPreferencesKey("app_settings_json")
+
+    suspend fun saveSettings(settings: AppSettings) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val json = JSONObject().apply {
+                put("theme", settings.theme)
+                put("terminalFontSize", settings.terminalFontSize)
+                put("connectTimeoutSeconds", settings.connectTimeoutSeconds)
+                put("keepAliveSeconds", settings.keepAliveSeconds)
+                put("autoReconnect", settings.autoReconnect)
+                put("hostKeyChecking", settings.hostKeyChecking)
+                put("defaultTerminalType", settings.defaultTerminalType)
+            }
+            requireContext().connectionsDataStore.edit { settingsStore ->
+                settingsStore[SETTINGS_KEY] = json.toString()
+            }
+        }
+    }
+
+    suspend fun loadSettings(): AppSettings = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val raw = requireContext().connectionsDataStore.data.first()[SETTINGS_KEY] ?: return@withLock AppSettings()
+            try {
+                val json = JSONObject(raw)
+                AppSettings(
+                    theme = json.optString("theme", "System"),
+                    terminalFontSize = json.optString("terminalFontSize", "Medium"),
+                    connectTimeoutSeconds = json.optInt("connectTimeoutSeconds", 15),
+                    keepAliveSeconds = json.optInt("keepAliveSeconds", 30),
+                    autoReconnect = json.optBoolean("autoReconnect", false),
+                    hostKeyChecking = json.optString("hostKeyChecking", "Ask on first connect"),
+                    defaultTerminalType = json.optString("defaultTerminalType", "xterm-256color")
+                )
+            } catch (_: Exception) {
+                AppSettings()
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ Secure Backup / Restore
 
     private const val BACKUP_FORMAT_VERSION = 1

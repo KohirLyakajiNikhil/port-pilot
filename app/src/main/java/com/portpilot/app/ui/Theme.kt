@@ -76,9 +76,14 @@ private val LightColors = lightColorScheme(
 
 @Composable
 fun PortPilotTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeSetting: String = "System",
     content: @Composable () -> Unit
 ) {
+    val darkTheme = when (themeSetting) {
+        "Dark" -> true
+        "Light" -> false
+        else -> isSystemInDarkTheme() // "System"
+    }
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
         typography = Typography(),
