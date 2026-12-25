@@ -136,8 +136,8 @@ fun AppRoot() {
                 )
 
                 AppScreen.Terminal -> TerminalScreen(
-                    connection = selectedConnection,
-                    isConnected = viewModel.isConnected(selectedConnection?.id ?: ""),
+                    connection = connectedConn,
+                    isConnected = connectedConn != null,
                     viewModel = viewModel,
                     modifier = Modifier.padding(padding)
                 )

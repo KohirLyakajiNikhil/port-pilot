@@ -6,6 +6,20 @@
 
 ---
 
+## Port Pilot v1.3.3 (build 7) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Interactive shell stuck on "Not connected"** - the shell reader thread was created with `kotlin.concurrent.thread(...)`, which starts the thread by default, and then `.start()` was called on it again. That threw `IllegalThreadStateException`, which the `startShell` catch block treated as a shell startup failure, removed the live shell session, and reported `onStarted(false)` even though the SSH shell had already started. Removed the duplicate `.start()` call and added cleanup of the started session on any later error.
+
+### Changed
+
+- **Version bump** - `versionCode = 7`, `versionName = "1.3.3"`.
+
+---
+
 ## Port Pilot v1.3.2 (build 6) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

@@ -557,6 +557,7 @@ class SshConnectionManager private constructor(private val context: Context) {
         closeShell(connectionId)
 
         scope.launch {
+            var shell: ShellSession? = null
             try {
                 val terminal = termType.ifBlank { "xterm-256color" }
                 val session = client.startSession()
@@ -567,30 +568,33 @@ class SshConnectionManager private constructor(private val context: Context) {
                 val io = session.startShell()
                 PortPilotLog.i("Shell", "Interactive shell started (TERM=$terminal)")
 
-                val shell = ShellSession(session, io)
-                shell.outputCallback = { text ->
+                val shellSession = ShellSession(session, io)
+                shell = shellSession
+                shellSession.outputCallback = { text ->
                     mainHandler.post { onOutput(text) }
                 }
-                shellSessions[connectionId] = shell
+                shellSessions[connectionId] = shellSession
 
                 withContext(Dispatchers.Main) { onStarted(true) }
 
-                // Reader thread: pump PTY output to the callback
+                // Reader thread: pump PTY output to the callback.
+                // kotlin.concurrent.thread starts the thread by default; do NOT call .start() again.
                 thread(name = "portpilot-shell-$connectionId", isDaemon = true) {
                     val buffer = ByteArray(8192)
                     val input = io.getInputStream()
-                    while (!shell.isClosed) {
+                    while (!shellSession.isClosed) {
                         val read = runCatching { input.read(buffer) }.getOrNull() ?: -1
                         if (read < 0) break
                         if (read > 0) {
                             val text = String(buffer, 0, read, StandardCharsets.UTF_8)
-                            shell.outputCallback?.invoke(text)
+                            shellSession.outputCallback?.invoke(text)
                         }
                     }
-                    shell.close()
-                }.start()
+                    shellSession.close()
+                }
             } catch (e: Exception) {
                 PortPilotLog.e("Shell", "Failed to start interactive shell: ${e.javaClass.simpleName}: ${e.message}")
+                runCatching { shell?.close() }
                 shellSessions.remove(connectionId)
                 withContext(Dispatchers.Main) { onStarted(false) }
             }
