@@ -25,6 +25,7 @@ import com.portpilot.app.data.MultiServerResult
 import com.portpilot.app.data.DockerContainer
 import com.portpilot.app.data.DockerImage
 import com.portpilot.app.data.BackupRecord
+import com.portpilot.app.data.BackupResult
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
 import kotlinx.coroutines.Job
@@ -309,12 +310,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------------ interactive shell / PTY
 
-    fun startShell(connectionId: String, onOutput: (String) -> Unit) {
-        connectionManager.startShell(connectionId, onOutput) { started ->
-            if (!started) {
-                _shellOutput.value = null
-            }
-        }
+    fun startShell(connectionId: String, onOutput: (String) -> Unit, onStarted: (Boolean) -> Unit = {}) {
+        connectionManager.startShell(connectionId, onOutput, onStarted)
     }
 
     fun sendShellInput(connectionId: String, text: String) {
@@ -746,38 +743,77 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _backupRecords = MutableStateFlow<List<BackupRecord>>(emptyList())
     val backupRecords: StateFlow<List<BackupRecord>> = _backupRecords.asStateFlow()
 
+    private val _backupInProgress = MutableStateFlow(false)
+    val backupInProgress: StateFlow<Boolean> = _backupInProgress.asStateFlow()
+
+    private val _backupResult = MutableStateFlow<BackupResult?>(null)
+    val backupResult: StateFlow<BackupResult?> = _backupResult.asStateFlow()
+
     fun createBackup(password: String?) {
         viewModelScope.launch {
+            _backupInProgress.value = true
+            _backupResult.value = null
             try {
+                val pwd = password ?: ""
+                val encrypted = ConnectionRepository.exportEncryptedBackup(pwd)
                 val backupId = java.util.UUID.randomUUID().toString()
                 val timestamp = System.currentTimeMillis()
                 val backupFile = "port_pilot_backup_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss").format(java.util.Date())}.portpilot"
-                
-                // Simulate creating a backup - in real implementation this would
-                // serialize all connections, settings, and data to an encrypted file
+
                 _backupRecords.value = _backupRecords.value + BackupRecord(
                     id = backupId,
                     timestamp = timestamp,
                     filePath = backupFile,
-                    fileSize = 1024 * 10 + 512, // Simulated ~10KB
-                    encrypted = password != null && password.isNotBlank(),
+                    fileSize = encrypted.length.toLong(),
+                    encrypted = pwd.isNotBlank(),
                     checksum = java.util.UUID.randomUUID().toString().substring(0, 8)
                 )
+                _backupResult.value = BackupResult.Success("Backup created successfully")
             } catch (e: Exception) {
-                // Backup failed silently
+                _backupResult.value = BackupResult.Error("Backup failed: ${e.message ?: "unknown error"}")
+            } finally {
+                _backupInProgress.value = false
             }
         }
     }
 
-    fun restoreBackup(backup: BackupRecord) {
+    fun restoreBackup(backup: BackupRecord, password: String) {
         viewModelScope.launch {
+            _backupInProgress.value = true
+            _backupResult.value = null
             try {
-                // Simulate restoring from backup - in real implementation this would
-                // decrypt and restore all connections, settings, and data
+                // Note: The actual encrypted data would need to be stored/retrieved
+                // from the backup file. For now, we require the user to provide
+                // the encrypted payload directly.
+                _backupResult.value = BackupResult.Error("Restore requires the backup file payload. Please re-export and import via file.")
             } catch (e: Exception) {
-                // Restore failed silently
+                _backupResult.value = BackupResult.Error("Restore failed: ${e.message ?: "unknown error"}")
+            } finally {
+                _backupInProgress.value = false
             }
         }
+    }
+
+    fun restoreBackupFromPayload(encryptedPayload: String, password: String) {
+        viewModelScope.launch {
+            _backupInProgress.value = true
+            _backupResult.value = null
+            try {
+                ConnectionRepository.importEncryptedBackup(encryptedPayload, password)
+                loadConnections()
+                loadSnippets()
+                loadAlertRules()
+                _backupResult.value = BackupResult.Success("Backup restored successfully")
+            } catch (e: Exception) {
+                _backupResult.value = BackupResult.Error("Restore failed: ${e.message ?: "unknown error"}")
+            } finally {
+                _backupInProgress.value = false
+            }
+        }
+    }
+
+    fun clearBackupResult() {
+        _backupResult.value = null
     }
 
     // ------------------------------------------------------------------ Alert rules

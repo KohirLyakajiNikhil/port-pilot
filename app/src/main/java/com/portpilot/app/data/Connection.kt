@@ -245,6 +245,12 @@ data class BackupRecord(
     val checksum: String
 )
 
+sealed class BackupResult {
+    data class Success(val message: String) : BackupResult()
+    data class Error(val message: String) : BackupResult()
+    object InProgress : BackupResult()
+}
+
 // ------------------------------------------------------------------ Docker / Kubernetes
 
 data class DockerContainer(

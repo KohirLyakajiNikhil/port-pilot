@@ -6,7 +6,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
@@ -42,7 +41,7 @@ fun LockScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Protect your SSH sessions with biometric authentication",
+            text = "Protect your SSH sessions with a PIN code",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -77,29 +76,30 @@ fun LockScreen(
         }
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Biometric toggle
+        // Biometric toggle (placeholder - requires androidx.biometric dependency)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Switch(
                 checked = biometricEnabled,
-                onCheckedChange = { biometricEnabled = it },
+                onCheckedChange = { },
+                enabled = false,
                 colors = SwitchDefaults.colors(
                     uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                    checkedTrackColor = MaterialTheme.colorScheme.primary
+                    checkedTrackColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Biometric Authentication",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                 )
                 Text(
-                    text = "Use fingerprint or face to unlock",
+                    text = "Requires androidx.biometric dependency (not bundled)",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                 )
             }
         }
@@ -172,26 +172,24 @@ fun LockScreen(
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
-                        text = if (biometricEnabled) "Enabled" else "Disabled",
+                        text = "Not available",
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                         ),
-                        color = if (biometricEnabled) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
         Spacer(modifier = Modifier.height(24.dp))
 
-        // Test lock button
+        // Unlock buttons
         Button(
-            onClick = {
-                showPinDialog = true
-            },
+            onClick = { showPinDialog = true },
             enabled = lockEnabled,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Test Lock")
+            Text("Enter PIN")
         }
         Spacer(modifier = Modifier.height(8.dp))
         Button(

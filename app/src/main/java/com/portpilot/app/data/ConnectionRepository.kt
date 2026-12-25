@@ -13,7 +13,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+import javax.crypto.SecretKeyFactory
 
 private val Context.connectionsDataStore: DataStore<Preferences> by preferencesDataStore(name = "connections_datastore")
 private val Context.snippetsDataStore: DataStore<Preferences> by preferencesDataStore(name = "snippets_datastore")
@@ -469,5 +476,127 @@ object ConnectionRepository {
             cooldownSeconds = obj.optInt("cooldownSeconds", 300),
             lastTriggered = obj.optLong("lastTriggered", 0)
         )
+    }
+
+    // ------------------------------------------------------------------ Secure Backup / Restore
+
+    private const val BACKUP_FORMAT_VERSION = 1
+    private const val BACKUP_PREFIX = "backup:v1:"
+    private const val PBKDF2_ITERATIONS = 100000
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+
+    /**
+     * Exports all user data (connections, snippets, alert rules, AI config)
+     * as an encrypted JSON string. The output is portable across devices.
+     */
+    suspend fun exportEncryptedBackup(password: String): String = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val payload = buildBackupPayload()
+            encryptBackup(payload, password)
+        }
+    }
+
+    /**
+     * Decrypts and restores a previously exported backup. All existing data
+     * is replaced with the backup contents.
+     */
+    suspend fun importEncryptedBackup(encrypted: String, password: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val payload = decryptBackup(encrypted, password)
+            restoreFromPayload(payload)
+        }
+    }
+
+    private suspend fun buildBackupPayload(): String {
+        val connections = readConnections().first
+        val snippets = readSnippets().first
+        val alertRules = readAlertRules().first
+        val aiConfigRaw = requireContext().aiConfigDataStore.data.first()[AI_CONFIG_KEY] ?: "{}"
+
+        return JSONObject().apply {
+            put("formatVersion", BACKUP_FORMAT_VERSION)
+            put("exportedAt", System.currentTimeMillis())
+            put("connections", JSONArray(connections.map { connectionToJson(it) }))
+            put("snippets", JSONArray(snippets.map { snippetToJson(it) }))
+            put("alertRules", JSONArray(alertRules.map { alertRuleToJson(it) }))
+            put("aiConfig", aiConfigRaw)
+        }.toString()
+    }
+
+    private suspend fun restoreFromPayload(payload: String) {
+        val obj = JSONObject(payload)
+
+        // Connections
+        val connArr = obj.optJSONArray("connections") ?: JSONArray()
+        val connections = mutableListOf<Connection>()
+        for (i in 0 until connArr.length()) {
+            connections.add(connectionFromJson(connArr.getJSONObject(i)))
+        }
+        writeConnections(connections)
+
+        // Snippets
+        val snipArr = obj.optJSONArray("snippets") ?: JSONArray()
+        val snippets = mutableListOf<Snippet>()
+        for (i in 0 until snipArr.length()) {
+            snippets.add(snippetFromJson(snipArr.getJSONObject(i)))
+        }
+        writeSnippets(snippets)
+
+        // Alert rules
+        val alertArr = obj.optJSONArray("alertRules") ?: JSONArray()
+        val alerts = mutableListOf<AlertRule>()
+        for (i in 0 until alertArr.length()) {
+            alerts.add(alertRuleFromJson(alertArr.getJSONObject(i)))
+        }
+        writeAlertRules(alerts)
+
+        // AI config
+        val aiConfigJson = obj.optString("aiConfig", "{}")
+        requireContext().aiConfigDataStore.edit { settings ->
+            settings[AI_CONFIG_KEY] = aiConfigJson
+        }
+    }
+
+    private fun encryptBackup(plaintext: String, password: String): String {
+        val salt = ByteArray(SALT_BYTES)
+        SecureRandom().nextBytes(salt)
+
+        val keySpec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val key = factory.generateSecret(keySpec).encoded
+        val secretKey = SecretKeySpec(key, "AES")
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+
+        val packed = ByteArray(SALT_BYTES + iv.size + ciphertext.size)
+        System.arraycopy(salt, 0, packed, 0, SALT_BYTES)
+        System.arraycopy(iv, 0, packed, SALT_BYTES, iv.size)
+        System.arraycopy(ciphertext, 0, packed, SALT_BYTES + iv.size, ciphertext.size)
+
+        return BACKUP_PREFIX + android.util.Base64.encodeToString(packed, android.util.Base64.NO_WRAP)
+    }
+
+    private fun decryptBackup(encrypted: String, password: String): String {
+        require(encrypted.startsWith(BACKUP_PREFIX)) { "Invalid backup format" }
+        val packed = android.util.Base64.decode(encrypted.removePrefix(BACKUP_PREFIX), android.util.Base64.NO_WRAP)
+        require(packed.size > SALT_BYTES + IV_BYTES) { "Invalid backup data" }
+
+        val salt = packed.copyOfRange(0, SALT_BYTES)
+        val iv = packed.copyOfRange(SALT_BYTES, SALT_BYTES + IV_BYTES)
+        val ciphertext = packed.copyOfRange(SALT_BYTES + IV_BYTES, packed.size)
+
+        val keySpec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val key = factory.generateSecret(keySpec).encoded
+        val secretKey = SecretKeySpec(key, "AES")
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 }
