@@ -519,6 +519,21 @@ object ConnectionRepository {
         }
     }
 
+    /** Removes all locally stored connections, settings, snippets, alerts and AI configuration. */
+    suspend fun clearAllData() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val context = requireContext()
+            context.connectionsDataStore.edit { prefs ->
+                prefs.remove(CONNECTIONS_KEY)
+                prefs.remove(LAST_ACTIVE_KEY)
+                prefs.remove(SETTINGS_KEY)
+            }
+            context.snippetsDataStore.edit { prefs -> prefs.remove(SNIPPETS_KEY) }
+            context.alertsDataStore.edit { prefs -> prefs.remove(ALERTS_KEY) }
+            context.aiConfigDataStore.edit { prefs -> prefs.remove(AI_CONFIG_KEY) }
+        }
+    }
+
     // ------------------------------------------------------------------ Secure Backup / Restore
 
     private const val BACKUP_FORMAT_VERSION = 1

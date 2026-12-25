@@ -34,12 +34,23 @@ fun TerminalScreen(
 ) {
     val model = remember { TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS) }
     val parser = remember { AnsiParser() }
+    val settings by viewModel.settings.collectAsState()
+
+    fun fontSizeFor(setting: String): Float = when (setting) {
+        "Small" -> 12f
+        "Large" -> 18f
+        else -> 14f
+    }
 
     var inputText by remember { mutableStateOf("") }
-    var fontSize by remember { mutableStateOf(14f) }
+    var fontSize by remember { mutableStateOf(fontSizeFor(settings.terminalFontSize)) }
     var showToolbar by remember { mutableStateOf(true) }
     var isSplitScreen by remember { mutableStateOf(false) }
     var shellStarted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings.terminalFontSize) {
+        fontSize = fontSizeFor(settings.terminalFontSize)
+    }
 
     LaunchedEffect(connection?.id, isConnected) {
         if (isConnected && connection != null && !shellStarted) {
@@ -80,7 +91,7 @@ fun TerminalScreen(
     fun sendKey(key: Key) {
         if (!isConnected || connection == null) return
         when (key) {
-            Key.Enter -> sendInput("\r\n")
+            Key.Enter -> sendInput("\r")
             Key.Tab -> sendInput("\t")
             Key.Escape -> sendInput("\u001B")
             Key.Backspace -> sendInput("\u007F")
@@ -186,7 +197,7 @@ fun TerminalScreen(
                 onValueChange = { inputText = it },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = {
-                    sendInput(inputText)
+                    if (inputText.isNotEmpty()) sendInput(inputText + "\r")
                 }),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -202,7 +213,7 @@ fun TerminalScreen(
             )
             Spacer(modifier = Modifier.width(6.dp))
             IconButton(
-                onClick = { sendInput(inputText) },
+                onClick = { if (inputText.isNotEmpty()) sendInput(inputText + "\r") },
                 enabled = shellStarted && inputText.isNotEmpty()
             ) {
                 Icon(
@@ -218,7 +229,7 @@ fun TerminalScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (shellStarted) "● Interactive shell (VT100/xterm-256color)" else "● Not connected",
+                text = if (shellStarted) "● Interactive shell (VT100/${settings.defaultTerminalType})" else "● Not connected",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (shellStarted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
             )

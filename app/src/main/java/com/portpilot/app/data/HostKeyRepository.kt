@@ -63,6 +63,12 @@ object HostKeyRepository {
         }
     }
 
+    suspend fun clearAll() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            requireContext().hostKeysDataStore.edit { prefs -> prefs.remove(KNOWN_HOSTS_KEY) }
+        }
+    }
+
     private suspend fun readAll(): Map<String, HostKeyRecord> {
         val raw = requireContext().hostKeysDataStore.data.first()[KNOWN_HOSTS_KEY] ?: return emptyMap()
         val result = mutableMapOf<String, HostKeyRecord>()

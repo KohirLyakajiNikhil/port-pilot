@@ -6,7 +6,37 @@
 
 ---
 
-## Port Pilot v1.3.1 (build 5) — latest-dev
+## Port Pilot v1.3.2 (build 6) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Interactive shell now starts reliably** - removed the redundant `setEnvVar("TERM", ...)` call after PTY allocation. OpenSSH rejects environment requests unless `AcceptEnv` includes `TERM`, which made sshj throw `ConnectionException: Request failed` and the terminal show "Failed to start interactive shell." The PTY request already carries the terminal type, so the shell now starts normally.
+- **Terminal input now submits commands** - the keyboard Send action and send button append a carriage return to the entered command; the Enter shortcut sends `\r` instead of `\r\n`.
+- **Settings now change real app behavior** (not just persisted values):
+  - **Terminal font size** - Small / Medium / Large immediately sets the terminal font size (12 / 14 / 18 pt); the +/- buttons still fine-tune locally.
+  - **Default terminal type (TERM)** - passed to the PTY allocation for the interactive shell and to `runCommand`; the terminal status line shows the active type.
+  - **Host key checking** - `Ask on first connect` (trust prompt), `Always accept` (auto-trust and remember the key), and `Always reject` (refuse unknown/changed keys) are now enforced by the SSH verifier.
+  - **Keep-alive interval** - applied to the sshj connection keep-alive (0 disables), so dead connections are detected and dropped.
+  - **Connect timeout** and **Auto-reconnect** - used as defaults for new connections in the Add Connection form; auto-reconnect is also a per-connection switch in the form.
+  - **Auto-reconnect actually works** - a watcher detects when the SSH transport drops, shows "Connection lost. Reconnecting.", retries up to the connection's max attempts, reconnects with a fresh client, and restarts stats monitoring. The terminal restarts its interactive shell after reconnecting.
+- **Number settings text fields** - typing multi-digit values (for example 30 or 120) no longer gets clamped/reset on each keystroke.
+- **Dead Settings actions implemented**:
+  - **Export connections** writes a JSON file through the system file picker.
+  - **Import connections** restores connections from an exported file (credentials must be re-entered).
+  - **Clear all data** asks for confirmation, disconnects sessions, and clears connections, host keys, snippets, alerts, AI configuration, and settings.
+  - **Send feedback** opens the project's GitHub Issues page.
+  - **Open source licenses** shows the bundled third-party libraries and their licenses.
+  - **Version** reads the real build version (`BuildConfig`).
+
+### Changed
+
+- **Version bump** - `versionCode = 6`, `versionName = "1.3.2"`.
+
+---
+
+## Port Pilot v1.3.1 (build 5) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk
 

@@ -28,22 +28,39 @@ object HostKeys {
     }
 }
 
+object HostKeyMode {
+    const val ASK = "Ask on first connect"
+    const val ACCEPT = "Always accept"
+    const val REJECT = "Always reject"
+}
+
 /**
  * Verifies the server host key against the locally trusted record.
  *
  * - Matching record: accept.
- * - No record: reject and record a pending first-use confirmation.
- * - Different key: reject and record a pending changed-key warning.
- *
- * It never accepts an unknown or changed key silently.
+ * - Ask mode (default): reject unknown/changed keys and record a pending first-use confirmation.
+ * - Always accept: accept and record the key so it is persisted after a successful connect.
+ * - Always reject: reject unknown/changed keys without prompting.
  */
 class SshHostKeyVerifier(
     private val connectionId: String,
-    private val known: HostKeyRecord?
+    private val known: HostKeyRecord?,
+    private val mode: String = HostKeyMode.ASK
 ) : HostKeyVerifier {
 
+    /** Pending prompt for Ask mode. */
     @Volatile
     var rejection: PendingHostKey? = null
+        private set
+
+    /** Key accepted under Always accept; persisted after a successful connect. */
+    @Volatile
+    var autoAccepted: PendingHostKey? = null
+        private set
+
+    /** Unknown/changed key rejected under Always reject (no prompt). */
+    @Volatile
+    var policyBlocked: PendingHostKey? = null
         private set
 
     override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
@@ -55,7 +72,7 @@ class SshHostKeyVerifier(
             return true
         }
 
-        rejection = PendingHostKey(
+        val pending = PendingHostKey(
             connectionId = connectionId,
             host = hostname,
             port = port,
@@ -63,7 +80,20 @@ class SshHostKeyVerifier(
             fingerprint = identity.fingerprint,
             knownFingerprint = known?.fingerprint
         )
-        return false
+        return when (mode) {
+            HostKeyMode.ACCEPT -> {
+                autoAccepted = pending
+                true
+            }
+            HostKeyMode.REJECT -> {
+                policyBlocked = pending
+                false
+            }
+            else -> {
+                rejection = pending
+                false
+            }
+        }
     }
 
     override fun findExistingAlgorithms(hostname: String, port: Int): List<String> =

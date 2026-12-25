@@ -28,6 +28,7 @@ fun AddConnectionScreen(
     val testResultState = viewModel.testResult.collectAsState()
     val testResult = testResultState.value
     val isTestingConnection = testResult != null && testResult.status == "testing"
+    val settings by viewModel.settings.collectAsState()
     var name by remember(initialId) { mutableStateOf(initialConnection?.name.orEmpty()) }
     var host by remember(initialId) { mutableStateOf(initialConnection?.host.orEmpty()) }
     var port by remember(initialId) { mutableStateOf((initialConnection?.port ?: 22).toString()) }
@@ -38,11 +39,14 @@ fun AddConnectionScreen(
     var password by remember(initialId) { mutableStateOf("") }
     var privateKey by remember(initialId) { mutableStateOf("") }
     var keyPassphrase by remember(initialId) { mutableStateOf("") }
-    var connectTimeout by remember(initialId) {
-        mutableStateOf((initialConnection?.connectTimeoutSeconds ?: 15).toString())
+    var connectTimeout by remember(initialId, settings.connectTimeoutSeconds) {
+        mutableStateOf((initialConnection?.connectTimeoutSeconds ?: settings.connectTimeoutSeconds).toString())
     }
-    var keepAlive by remember(initialId) {
-        mutableStateOf((initialConnection?.keepAliveSeconds ?: 30).toString())
+    var keepAlive by remember(initialId, settings.keepAliveSeconds) {
+        mutableStateOf((initialConnection?.keepAliveSeconds ?: settings.keepAliveSeconds).toString())
+    }
+    var autoReconnect by remember(initialId, settings.autoReconnect) {
+        mutableStateOf(initialConnection?.autoReconnect ?: settings.autoReconnect)
     }
     var group by remember(initialId) { mutableStateOf(initialConnection?.group.orEmpty()) }
     var tagsInput by remember(initialId) { mutableStateOf(initialConnection?.tags?.joinToString(",").orEmpty()) }
@@ -160,11 +164,14 @@ fun AddConnectionScreen(
                 isConnected = original?.isConnected ?: false,
                 lastConnected = original?.lastConnected ?: 0,
                 createdAt = original?.createdAt ?: System.currentTimeMillis(),
-                connectTimeoutSeconds = parsingTimeout ?: 15,
-                keepAliveSeconds = parsingKeepAlive ?: 30,
+                connectTimeoutSeconds = parsingTimeout ?: settings.connectTimeoutSeconds,
+                keepAliveSeconds = parsingKeepAlive ?: settings.keepAliveSeconds,
                 group = group,
                 tags = tags,
-                isFavorite = isFavorite
+                isFavorite = isFavorite,
+                autoReconnect = autoReconnect,
+                maxReconnectAttempts = original?.maxReconnectAttempts ?: 5,
+                reconnectDelaySeconds = original?.reconnectDelaySeconds ?: 10
             ),
             isEditing = isEditing,
             existingCredentialAvailable = existingCredentialForCurrentMethod,
@@ -223,6 +230,16 @@ fun AddConnectionScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "Auto-reconnect",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = autoReconnect,
+                onCheckedChange = { autoReconnect = it }
+            )
         }
 
         // Test connection
@@ -243,8 +260,8 @@ fun AddConnectionScreen(
                         privateKey = if (authMethod == Connection.AuthMethod.SSH_KEY) resolvedKey else null,
                         keyFilePath = if (authMethod == Connection.AuthMethod.SSH_KEY) resolvedKeyFilePath else null,
                         keyPassphrase = resolvedPassphrase,
-                        connectTimeoutSeconds = parsingTimeout ?: 15,
-                        keepAliveSeconds = parsingKeepAlive ?: 30
+                        connectTimeoutSeconds = parsingTimeout ?: settings.connectTimeoutSeconds,
+                        keepAliveSeconds = parsingKeepAlive ?: settings.keepAliveSeconds
                     )
                     viewModel.testConnection(testConn)
                 },
@@ -303,11 +320,14 @@ fun AddConnectionScreen(
                             isConnected = original?.isConnected ?: false,
                             lastConnected = original?.lastConnected ?: 0,
                             createdAt = original?.createdAt ?: System.currentTimeMillis(),
-                            connectTimeoutSeconds = parsingTimeout ?: 15,
-                            keepAliveSeconds = parsingKeepAlive ?: 30,
+                            connectTimeoutSeconds = parsingTimeout ?: settings.connectTimeoutSeconds,
+                            keepAliveSeconds = parsingKeepAlive ?: settings.keepAliveSeconds,
                             group = group,
                             tags = tags,
-                            isFavorite = isFavorite
+                            isFavorite = isFavorite,
+                            autoReconnect = autoReconnect,
+                            maxReconnectAttempts = original?.maxReconnectAttempts ?: 5,
+                            reconnectDelaySeconds = original?.reconnectDelaySeconds ?: 10
                         )
                     )
                 },

@@ -110,6 +110,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var statsJob: Job? = null
     private var statsInFlight = false
     private var sftpRequestId = 0L
+    private val reconnectJobs = mutableMapOf<String, Job>()
 
     init {
         ConnectionRepository.initialize(application)
@@ -150,6 +151,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val toSave = if (existing != null) connection.copy(isConnected = false) else connection
             try {
                 if (existing != null) {
+                    reconnectJobs.remove(toSave.id)?.cancel()
                     connectionManager.disconnect(toSave.id)
                     ConnectionRepository.saveConnection(toSave)
                     if (_selectedConnection.value?.id == toSave.id) {
@@ -178,6 +180,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteConnection(id: String) {
+        reconnectJobs.remove(id)?.cancel()
         viewModelScope.launch {
             connectionManager.disconnect(id)
             ConnectionRepository.deleteConnection(id)
@@ -206,6 +209,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connect(connection: Connection) {
+        reconnectJobs.remove(connection.id)?.cancel()
         _pendingHostKey.value = null
         _selectedConnection.value = connection
         _status.value = ConnectionStatus(connection.id, false, "connecting")
@@ -226,7 +230,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     "— Connected to ${connection.username}@${connection.host}:${connection.port} —"
                 )
                 startStatsMonitoring(connection.id)
-                connectionManager.enableAutoReconnect(connection.id, connection)
+                if (connection.autoReconnect) startAutoReconnectWatcher(connection)
             } else {
                 appendTerminal(listOf("— Connection failed: ${status.errorMessage ?: "unknown error"} —"))
                 if (_selectedConnection.value?.id == connection.id) {
@@ -283,8 +287,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnect(connectionId: String? = null) {
         val id = connectionId ?: _selectedConnection.value?.id ?: return
+        reconnectJobs.remove(id)?.cancel()
         connectionManager.disconnect(id)
-        connectionManager.disableAutoReconnect(id)
         if (_pendingHostKey.value?.connectionId == id) _pendingHostKey.value = null
         viewModelScope.launch {
             runCatching { ConnectionRepository.setConnectionStatus(id, false) }
@@ -316,7 +320,90 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ------------------------------------------------------------------ interactive shell / PTY
 
     fun startShell(connectionId: String, onOutput: (String) -> Unit, onStarted: (Boolean) -> Unit = {}) {
-        connectionManager.startShell(connectionId, onOutput, onStarted)
+        connectionManager.startShell(
+            connectionId = connectionId,
+            termType = _settings.value.defaultTerminalType,
+            onOutput = onOutput,
+            onStarted = onStarted
+        )
+    }
+
+    private fun startAutoReconnectWatcher(connection: Connection) {
+        if (!connection.autoReconnect) return
+        reconnectJobs.remove(connection.id)?.cancel()
+        reconnectJobs[connection.id] = viewModelScope.launch {
+            while (isActive) {
+                delay(3000)
+                if (connectionManager.isConnectionAlive(connection.id)) continue
+
+                appendTerminal(listOf("", "— Connection lost. Reconnecting… —"))
+                _status.value = ConnectionStatus(
+                    connectionId = connection.id,
+                    isConnected = false,
+                    status = "reconnecting",
+                    errorMessage = "Connection lost. Reconnecting…"
+                )
+                loadConnections()
+
+                val maxAttempts = connection.maxReconnectAttempts.coerceAtLeast(1)
+                val delaySeconds = connection.reconnectDelaySeconds.coerceAtLeast(1)
+                var reconnected = false
+                for (attempt in 1..maxAttempts) {
+                    if (!isActive) return@launch
+                    delay(delaySeconds * 1000L)
+                    val result = runCatching { connectionManager.connectNow(connection) }.getOrNull()
+                    if (result?.isConnected == true) {
+                        _status.value = result
+                        _pendingHostKey.value = null
+                        appendTerminal(
+                            listOf("", "— Reconnected to ${connection.username}@${connection.host}:${connection.port} —")
+                        )
+                        loadConnections()
+                        startStatsMonitoring(connection.id)
+                        reconnected = true
+                        break
+                    }
+                }
+                if (!reconnected) {
+                    _status.value = ConnectionStatus(
+                        connectionId = connection.id,
+                        isConnected = false,
+                        status = "disconnected",
+                        errorMessage = "Auto-reconnect failed after $maxAttempts attempts"
+                    )
+                    appendTerminal(listOf("— Auto-reconnect failed after $maxAttempts attempts —"))
+                    loadConnections()
+                    break
+                }
+            }
+        }
+    }
+
+    /** Clears all saved connections, host keys, snippets, alerts, AI config and resets settings. */
+    fun clearAllData() {
+        viewModelScope.launch {
+            val ids = (_connections.value.map { it.id } + connectionManager.getConnectedConnectionIds()).distinct()
+            ids.forEach { id ->
+                reconnectJobs.remove(id)?.cancel()
+                connectionManager.disconnect(id)
+            }
+            stopStatsMonitoring()
+            runCatching { ConnectionRepository.clearAllData() }
+            runCatching { HostKeyRepository.clearAll() }
+            _connections.value = emptyList()
+            _selectedConnection.value = null
+            _status.value = null
+            _pendingHostKey.value = null
+            _terminalHistory.value = emptyList()
+            _snippets.value = emptyList()
+            _alertRules.value = emptyList()
+            _alerts.value = emptyList()
+            _tunnels.value = emptyList()
+            _tunnelError.value = null
+            resetSftpState()
+            _settings.value = AppSettings()
+            loadConnections()
+        }
     }
 
     fun sendShellInput(connectionId: String, text: String) {

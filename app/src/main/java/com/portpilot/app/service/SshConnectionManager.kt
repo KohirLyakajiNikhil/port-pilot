@@ -3,9 +3,11 @@ package com.portpilot.app.service
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.portpilot.app.data.AppSettings
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.ConnectionRepository
 import com.portpilot.app.data.ConnectionStatus
+import com.portpilot.app.data.HostKeyRecord
 import com.portpilot.app.data.HostKeyRepository
 import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.data.ServerStats
@@ -13,6 +15,7 @@ import com.portpilot.app.data.ServiceStatus
 import com.portpilot.app.data.SftpFile
 import com.portpilot.app.data.SftpUiState
 import com.portpilot.app.data.Tunnel
+import com.portpilot.app.util.PortPilotLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -73,6 +76,7 @@ class SshConnectionManager private constructor(private val context: Context) {
 
     inner class SessionHolder {
         var client: SSHClient? = null
+        var termType: String = "xterm-256color"
         val activeTunnels = ConcurrentHashMap<String, TunnelHandle>()
         var reconnectJob: Job? = null
 
@@ -137,8 +141,9 @@ class SshConnectionManager private constructor(private val context: Context) {
             is SshCrypto.Status.Ready -> Unit
         }
 
+        val settings = runCatching { ConnectionRepository.loadSettings() }.getOrDefault(AppSettings())
         val knownKey = runCatching { HostKeyRepository.find(connection.host, connection.port) }.getOrNull()
-        val verifier = SshHostKeyVerifier(connection.id, knownKey)
+        val verifier = SshHostKeyVerifier(connection.id, knownKey, settings.hostKeyChecking)
         val client = SSHClient()
 
         synchronized(stateLock) {
@@ -150,6 +155,7 @@ class SshConnectionManager private constructor(private val context: Context) {
         try {
             client.addHostKeyVerifier(verifier)
             client.connectTimeout = connection.connectTimeoutSeconds.coerceIn(5, 120) * 1000
+            applyKeepAlive(client, connection.keepAliveSeconds)
 
             // Configure compression
             runCatching {
@@ -174,6 +180,7 @@ class SshConnectionManager private constructor(private val context: Context) {
 
             val holder = SessionHolder()
             holder.client = client
+            holder.termType = settings.defaultTerminalType.ifBlank { "xterm-256color" }
             val stored = synchronized(stateLock) {
                 if (coroutineContext[Job]?.isActive == true && connectingClients[connection.id] === client) {
                     holders[connection.id] = holder
@@ -185,6 +192,19 @@ class SshConnectionManager private constructor(private val context: Context) {
                 }
             }
             if (!stored) throw CancellationException("Connection cancelled")
+
+            verifier.autoAccepted?.let { accepted ->
+                runCatching {
+                    HostKeyRepository.save(
+                        HostKeyRecord(
+                            host = accepted.host,
+                            port = accepted.port,
+                            keyType = accepted.keyType,
+                            fingerprint = accepted.fingerprint
+                        )
+                    )
+                }
+            }
 
             ConnectionRepository.setConnectionStatus(connection.id, true)
             return ConnectionStatus(connection.id, true, "connected")
@@ -200,6 +220,17 @@ class SshConnectionManager private constructor(private val context: Context) {
                     status = "host_key_unverified",
                     errorMessage = hostKeyMessage(rejectedHostKey),
                     pendingHostKey = rejectedHostKey
+                )
+            }
+            val blockedHostKey = verifier.policyBlocked
+            if (blockedHostKey != null) {
+                ConnectionRepository.setConnectionStatus(connection.id, false)
+                return ConnectionStatus(
+                    connectionId = connection.id,
+                    isConnected = false,
+                    status = "error",
+                    errorMessage = "Host key for ${blockedHostKey.host}:${blockedHostKey.port} is not trusted. " +
+                        "Host key checking is set to \"${HostKeyMode.REJECT}\" in Settings."
                 )
             }
 
@@ -228,8 +259,9 @@ class SshConnectionManager private constructor(private val context: Context) {
             is SshCrypto.Status.Ready -> Unit
         }
 
+        val settings = runCatching { ConnectionRepository.loadSettings() }.getOrDefault(AppSettings())
         val knownKey = runCatching { HostKeyRepository.find(connection.host, connection.port) }.getOrNull()
-        val verifier = SshHostKeyVerifier(connection.id, knownKey)
+        val verifier = SshHostKeyVerifier(connection.id, knownKey, settings.hostKeyChecking)
         val client = SSHClient()
 
         coroutineContext.ensureActive()
@@ -237,6 +269,7 @@ class SshConnectionManager private constructor(private val context: Context) {
         try {
             client.addHostKeyVerifier(verifier)
             client.connectTimeout = connection.connectTimeoutSeconds.coerceIn(5, 120) * 1000
+            applyKeepAlive(client, connection.keepAliveSeconds)
             client.connect(connection.host, connection.port)
             coroutineContext.ensureActive()
 
@@ -261,11 +294,31 @@ class SshConnectionManager private constructor(private val context: Context) {
                     pendingHostKey = rejectedHostKey
                 )
             }
+            val blockedHostKey = verifier.policyBlocked
+            if (blockedHostKey != null) {
+                return ConnectionStatus(
+                    connectionId = connection.id,
+                    isConnected = false,
+                    status = "error",
+                    errorMessage = "Host key for ${blockedHostKey.host}:${blockedHostKey.port} is not trusted. " +
+                        "Host key checking is set to \"${HostKeyMode.REJECT}\" in Settings."
+                )
+            }
 
             return ConnectionStatus(connection.id, true, "connected")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val blockedHostKey = verifier.policyBlocked
+            if (blockedHostKey != null) {
+                return ConnectionStatus(
+                    connectionId = connection.id,
+                    isConnected = false,
+                    status = "error",
+                    errorMessage = "Host key for ${blockedHostKey.host}:${blockedHostKey.port} is not trusted. " +
+                        "Host key checking is set to \"${HostKeyMode.REJECT}\" in Settings."
+                )
+            }
             return ConnectionStatus(
                 connectionId = connection.id,
                 isConnected = false,
@@ -283,6 +336,14 @@ class SshConnectionManager private constructor(private val context: Context) {
         return ConnectionStatus(connection.id, false, "error", message)
     }
 
+    private fun applyKeepAlive(client: SSHClient, keepAliveSeconds: Int) {
+        runCatching {
+            if (keepAliveSeconds > 0) {
+                client.connection.keepAlive.setKeepAliveInterval(keepAliveSeconds)
+            }
+        }
+    }
+
     private fun hostKeyMessage(pending: PendingHostKey): String =
         if (pending.isChanged) {
             "Server host key has changed for ${pending.host}:${pending.port}"
@@ -298,7 +359,26 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
     }
 
-    fun isConnected(connectionId: String): Boolean = holders.containsKey(connectionId)
+    fun isConnected(connectionId: String): Boolean = isConnectionAlive(connectionId)
+
+    /** True when the SSH transport is still connected and authenticated. */
+    fun isConnectionAlive(connectionId: String): Boolean {
+        val client = holders[connectionId]?.client ?: return false
+        return runCatching { client.isConnected && client.isAuthenticated }.getOrDefault(false)
+    }
+
+    /**
+     * Suspend reconnect used by the auto-reconnect watcher. Replaces any stale
+     * holder/client before attempting a fresh connection.
+     */
+    suspend fun connectNow(connection: Connection): ConnectionStatus = withContext(Dispatchers.IO) {
+        synchronized(stateLock) {
+            connectJobs.remove(connection.id)?.cancel()
+            connectingClients.remove(connection.id)?.let(::closeClient)
+            holders.remove(connection.id)?.close()
+        }
+        performConnect(connection)
+    }
 
     fun getConnectedConnectionIds(): List<String> = holders.keys.toList()
 
@@ -364,7 +444,8 @@ class SshConnectionManager private constructor(private val context: Context) {
         val session = client.startSession()
         try {
             // Set TERM so commands like `clear`, `tput`, `less` work correctly.
-            val termCommand = "export TERM=xterm-256color COLUMNS=80 LINES=24; $command"
+            val term = holder.termType.ifBlank { "xterm-256color" }
+            val termCommand = "export TERM=$term COLUMNS=80 LINES=24; $command"
             val cmd = session.exec(termCommand)
 
             val stdout = AtomicReference("")
@@ -461,12 +542,14 @@ class SshConnectionManager private constructor(private val context: Context) {
      */
     fun startShell(
         connectionId: String,
+        termType: String = "xterm-256color",
         onOutput: (String) -> Unit,
         onStarted: (Boolean) -> Unit = {}
     ) {
         val holder = holders[connectionId]
         val client = holder?.client
         if (holder == null || client == null) {
+            PortPilotLog.w("Shell", "startShell called without an active SSH client")
             mainHandler.post { onStarted(false) }
             return
         }
@@ -475,10 +558,14 @@ class SshConnectionManager private constructor(private val context: Context) {
 
         scope.launch {
             try {
+                val terminal = termType.ifBlank { "xterm-256color" }
                 val session = client.startSession()
-                session.allocatePTY("xterm-256color", 80, 24, 0, 0, emptyMap())
-                session.setEnvVar("TERM", "xterm-256color")
+                // The PTY request carries TERM. Do not send a separate env request:
+                // OpenSSH rejects it unless AcceptEnv includes TERM, and sshj throws
+                // ConnectionException("Request failed") in that case.
+                session.allocatePTY(terminal, 80, 24, 0, 0, emptyMap())
                 val io = session.startShell()
+                PortPilotLog.i("Shell", "Interactive shell started (TERM=$terminal)")
 
                 val shell = ShellSession(session, io)
                 shell.outputCallback = { text ->
@@ -503,6 +590,7 @@ class SshConnectionManager private constructor(private val context: Context) {
                     shell.close()
                 }.start()
             } catch (e: Exception) {
+                PortPilotLog.e("Shell", "Failed to start interactive shell: ${e.javaClass.simpleName}: ${e.message}")
                 shellSessions.remove(connectionId)
                 withContext(Dispatchers.Main) { onStarted(false) }
             }
@@ -856,37 +944,4 @@ class SshConnectionManager private constructor(private val context: Context) {
         holders[connectionId]?.activeTunnels?.remove(tunnelId)?.close()
     }
 
-    // ------------------------------------------------------------------ auto-reconnect
-
-    fun enableAutoReconnect(connectionId: String, connection: Connection) {
-        val holder = holders[connectionId]
-        if (holder == null || !connection.autoReconnect) return
-
-        holder.reconnectJob?.cancel()
-        holder.reconnectJob = scope.launch {
-            var attempts = 0
-            while (attempts < connection.maxReconnectAttempts && holders.containsKey(connectionId) == false) {
-                attempts++
-                try {
-                    delay(connection.reconnectDelaySeconds.toLong() * 1000 * attempts)
-                    val status = performConnect(connection)
-                    if (status.isConnected) {
-                        withContext(Dispatchers.Main) {
-                            // Re-establish SFTP and stats
-                        }
-                        return@launch
-                    }
-                } catch (_: CancellationException) {
-                    return@launch
-                } catch (_: Exception) {
-                    // Continue retrying
-                }
-            }
-        }
-    }
-
-    fun disableAutoReconnect(connectionId: String) {
-        holders[connectionId]?.reconnectJob?.cancel()
-        holders[connectionId]?.reconnectJob = null
-    }
 }
