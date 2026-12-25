@@ -6,6 +6,20 @@
 
 ---
 
+## Port Pilot v1.3.5 (build 9) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Invisible terminal text in Light theme** - terminal rows used `MaterialTheme.colorScheme.onSurface` as the default foreground, which is near-black in Light theme and was drawn on the black terminal background. Default terminal text is now always the light terminal foreground (`#E2E8F0`) regardless of app theme.
+
+### Changed
+
+- **Version bump** - `versionCode = 9`, `versionName = "1.3.5"`.
+
+---
+
 ## Port Pilot v1.3.4 (build 8) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

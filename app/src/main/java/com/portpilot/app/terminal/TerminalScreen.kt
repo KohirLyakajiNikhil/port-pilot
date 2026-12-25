@@ -297,7 +297,7 @@ private fun TerminalDisplay(
             ) { _, row ->
                 TerminalRow(
                     cells = row,
-                    fg = MaterialTheme.colorScheme.onSurface,
+                    fg = Color(0xFFE2E8F0),
                     fontSize = fontSize
                 )
             }
