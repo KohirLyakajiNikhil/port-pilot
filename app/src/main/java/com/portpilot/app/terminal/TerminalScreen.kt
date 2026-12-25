@@ -3,7 +3,6 @@ package com.portpilot.app.terminal
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,12 +34,12 @@ fun TerminalScreen(
 ) {
     val model = remember { TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS) }
     val parser = remember { AnsiParser() }
-    val screen by model.screen.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
-    var shellStarted by remember { mutableStateOf(false) }
     var fontSize by remember { mutableStateOf(14f) }
     var showToolbar by remember { mutableStateOf(true) }
+    var isSplitScreen by remember { mutableStateOf(false) }
+    var shellStarted by remember { mutableStateOf(false) }
 
     LaunchedEffect(connection?.id, isConnected) {
         if (isConnected && connection != null && !shellStarted) {
@@ -130,40 +129,30 @@ fun TerminalScreen(
         }
         HorizontalDivider()
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxSize()
-                .background(Color(0xFF000000))
-        ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(4.dp)
+        if (isSplitScreen) {
+            Row(
+                modifier = Modifier.weight(1f).fillMaxSize()
             ) {
-                itemsIndexed(
-                    items = screen,
-                    key = { pos, row -> "$pos|${row.hashCode()}" }
-                ) { pos, row ->
-                    TerminalRow(
-                        cells = row,
-                        fg = MaterialTheme.colorScheme.onSurface,
-                        fontSize = fontSize
-                    )
-                }
-            }
-
-            if (!model.cursorHidden && shellStarted) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(
-                            start = (model.cursorCol * 7.2f).dp,
-                            top = (model.cursorRow * (fontSize + 4)).dp
-                        )
-                        .size(6.dp, (fontSize + 2).dp)
-                        .background(Color(0xFF00FF00))
+                TerminalDisplay(
+                    model = model,
+                    fontSize = fontSize,
+                    showCursor = shellStarted,
+                    modifier = Modifier.weight(1f).fillMaxSize()
+                )
+                TerminalDisplay(
+                    model = TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS),
+                    fontSize = fontSize,
+                    showCursor = false,
+                    modifier = Modifier.weight(1f).fillMaxSize()
                 )
             }
+        } else {
+            TerminalDisplay(
+                model = model,
+                fontSize = fontSize,
+                showCursor = shellStarted,
+                modifier = Modifier.weight(1f).fillMaxSize()
+            )
         }
 
         if (showToolbar) {
@@ -186,7 +175,7 @@ fun TerminalScreen(
             Text(
                 text = ">",
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontFamily = FontFamily.Monospace,
                     fontSize = 14.sp
                 ),
                 color = MaterialTheme.colorScheme.primary
@@ -234,10 +223,79 @@ fun TerminalScreen(
                 color = if (shellStarted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
             )
             Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = "${TERMINAL_COLS}×${TERMINAL_ROWS}  •  Font: ${fontSize.toInt()}pt",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                modifier = Modifier.wrapContentSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { isSplitScreen = !isSplitScreen }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add),
+                        contentDescription = "Split screen",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "${TERMINAL_COLS}×${TERMINAL_ROWS}  •  Font: ${fontSize.toInt()}pt",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                IconButton(onClick = { fontSize = (fontSize + 1).coerceIn(10f, 24f) }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add),
+                        contentDescription = "Increase font",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { fontSize = (fontSize - 1).coerceIn(10f, 24f) }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_delete_sweep),
+                        contentDescription = "Decrease font",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TerminalDisplay(
+    model: TerminalModel,
+    fontSize: Float,
+    showCursor: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val screen by model.screen.collectAsState()
+
+    Box(
+        modifier = modifier.background(Color(0xFF000000))
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(4.dp)
+        ) {
+            itemsIndexed(
+                items = screen,
+                key = { index, row -> "$index|${row.hashCode()}" }
+            ) { _, row ->
+                TerminalRow(
+                    cells = row,
+                    fg = MaterialTheme.colorScheme.onSurface,
+                    fontSize = fontSize
+                )
+            }
+        }
+
+        if (showCursor && !model.cursorHidden) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(
+                        start = (model.cursorCol * 7.2f).dp,
+                        top = (model.cursorRow * (fontSize + 4)).dp
+                    )
+                    .size(6.dp, (fontSize + 2).dp)
+                    .background(Color(0xFF00FF00))
             )
         }
     }
@@ -260,7 +318,6 @@ private fun TerminalRow(
             val cellBg = cell.background
             val reverse = cell.reverse
 
-            // Count consecutive cells with same style
             var end = i + 1
             while (end < cells.size) {
                 val next = cells[end]
@@ -282,7 +339,7 @@ private fun TerminalRow(
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontFamily = FontFamily.Monospace,
                     fontSize = fontSize.sp
                 ),
                 color = displayColor,

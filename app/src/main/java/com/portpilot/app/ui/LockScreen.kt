@@ -5,22 +5,54 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
+import com.portpilot.app.service.BiometricAuthenticator
+import kotlinx.coroutines.launch
 
 @Composable
 fun LockScreen(
     viewModel: AppViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val biometricAuthenticator = BiometricAuthenticator.getInstance(context)
+    val biometricAvailable = biometricAuthenticator.isAvailable
+
     var pin by remember { mutableStateOf("") }
     var lockEnabled by remember { mutableStateOf(false) }
     var biometricEnabled by remember { mutableStateOf(false) }
     var autoLockSeconds by remember { mutableStateOf(300) }
     var showPinDialog by remember { mutableStateOf(false) }
+    var isAuthenticating by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
+
+    // Launch biometric authentication when triggered
+    var authenticate by remember { mutableStateOf(false) }
+    LaunchedEffect(authenticate) {
+        if (authenticate) {
+            authenticate = false
+            coroutineScope.launch {
+                isAuthenticating = true
+                authError = null
+                try {
+                    val success = biometricAuthenticator.authenticate()
+                    if (!success) {
+                        authError = "Biometric authentication failed or was cancelled"
+                    }
+                } catch (e: Exception) {
+                    authError = "Biometric authentication error: ${e.message ?: "unknown"}"
+                } finally {
+                    isAuthenticating = false
+                }
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxSize().padding(24.dp),
@@ -41,7 +73,7 @@ fun LockScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Protect your SSH sessions with a PIN code",
+            text = "Protect your SSH sessions with biometric authentication or PIN",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -76,30 +108,30 @@ fun LockScreen(
         }
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Biometric toggle (placeholder - requires androidx.biometric dependency)
+        // Biometric toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Switch(
                 checked = biometricEnabled,
-                onCheckedChange = { },
-                enabled = false,
+                onCheckedChange = { biometricEnabled = it },
+                enabled = biometricAvailable,
                 colors = SwitchDefaults.colors(
-                    uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                    checkedTrackColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    uncheckedTrackColor = if (biometricAvailable) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f),
+                    checkedTrackColor = MaterialTheme.colorScheme.primary
                 )
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Biometric Authentication",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    color = if (biometricAvailable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                 )
                 Text(
-                    text = "Requires androidx.biometric dependency (not bundled)",
+                    text = if (biometricAvailable) "Use fingerprint or face to unlock" else "Not available on this device",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -172,21 +204,56 @@ fun LockScreen(
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
-                        text = "Not available",
+                        text = if (biometricAvailable && biometricEnabled) "Enabled" else if (biometricAvailable) "Available" else "Not available",
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (biometricAvailable && biometricEnabled) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
         Spacer(modifier = Modifier.height(24.dp))
 
+        // Auth error
+        if (authError != null) {
+            Text(
+                text = authError!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
         // Unlock buttons
+        if (biometricAvailable && biometricEnabled) {
+            Button(
+                onClick = {
+                    authError = null
+                    authenticate = true
+                },
+                enabled = !isAuthenticating,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isAuthenticating) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                } else {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_lock),
+                        contentDescription = "Authenticate",
+                        tint = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Authenticate with Biometric")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
         Button(
             onClick = { showPinDialog = true },
-            enabled = lockEnabled,
+            enabled = lockEnabled && !isAuthenticating,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Enter PIN")

@@ -1,0 +1,71 @@
+package com.portpilot.app.data
+
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertEquals
+import org.junit.jupiter.api.assertFalse
+import org.junit.jupiter.api.assertNotEquals
+import org.junit.jupiter.api.assertNull
+import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.assertTrue
+
+class CredentialCipherTest {
+
+    @Test
+    fun `encrypt and decrypt round trip`() {
+        val plaintext = "super-secret-password"
+        val encrypted = CredentialCipher.encrypt(plaintext)
+        assertNotEquals(plaintext, encrypted)
+        assertTrue(encrypted!!.startsWith("enc:v1:"))
+        val decrypted = CredentialCipher.decrypt(encrypted)
+        assertEquals(plaintext, decrypted)
+    }
+
+    @Test
+    fun `null plaintext returns null`() {
+        assertNull(CredentialCipher.encrypt(null))
+        assertNull(CredentialCipher.encrypt(""))
+    }
+
+    @Test
+    fun `null stored returns null`() {
+        assertNull(CredentialCipher.decrypt(null))
+        assertNull(CredentialCipher.decrypt(""))
+    }
+
+    @Test
+    fun `plaintext without prefix is returned as-is`() {
+        val plaintext = "some-plain-text"
+        assertEquals(plaintext, CredentialCipher.decrypt(plaintext))
+    }
+
+    @Test
+    fun `isEncrypted detects prefix`() {
+        assertTrue(CredentialCipher.isEncrypted("enc:v1:abc"))
+        assertFalse(CredentialCipher.isEncrypted("plain-text"))
+        assertFalse(CredentialCipher.isEncrypted(null))
+        assertFalse(CredentialCipher.isEncrypted(""))
+    }
+
+    @Test
+    fun `tampered ciphertext returns null on decrypt`() {
+        val encrypted = CredentialCipher.encrypt("test-data")!!
+        // Tamper with the base64 payload
+        val tampered = "enc:v1:" + encrypted.substringAfter("enc:v1:").replaceFirst("A", "B")
+        val decrypted = CredentialCipher.decrypt(tampered)
+        assertNull(decrypted)
+    }
+
+    @Test
+    fun `different plaintexts produce different ciphertexts`() {
+        val enc1 = CredentialCipher.encrypt("password1")!!
+        val enc2 = CredentialCipher.encrypt("password2")!!
+        assertNotEquals(enc1, enc2)
+    }
+
+    @Test
+    fun `same plaintext produces different ciphertexts (randomized IV)`() {
+        val enc1 = CredentialCipher.encrypt("same-password")!!
+        val enc2 = CredentialCipher.encrypt("same-password")!!
+        assertNotEquals(enc1, enc2, "Randomized encryption should produce different ciphertexts")
+    }
+}
