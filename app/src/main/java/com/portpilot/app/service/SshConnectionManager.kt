@@ -587,7 +587,7 @@ class SshConnectionManager private constructor(private val context: Context) {
                         if (read < 0) break
                         if (read > 0) {
                             val text = String(buffer, 0, read, StandardCharsets.UTF_8)
-                            PortPilotLog.d("ShellPTY", "RX $read bytes: ${text.replace("\n", "\\n").take(120)}")
+                            PortPilotLog.i("ShellPTY", "RX $read bytes: ${text.replace("\n", "\\n").take(120)}")
                             shellSession.outputCallback?.invoke(text)
                         }
                     }
@@ -603,7 +603,7 @@ class SshConnectionManager private constructor(private val context: Context) {
     }
 
     fun sendShellInput(connectionId: String, text: String) {
-        PortPilotLog.d("ShellPTY", "TX: ${text.replace("\n", "\\n").take(120)}")
+        PortPilotLog.i("ShellPTY", "TX: ${text.replace("\n", "\\n").take(120)}")
         shellSessions[connectionId]?.send(text)
     }
 

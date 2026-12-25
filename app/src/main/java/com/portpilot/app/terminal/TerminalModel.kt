@@ -88,14 +88,20 @@ class TerminalModel(val rows: Int, val cols: Int) {
     var searchMatches: MutableList<Int> = mutableListOf()  // linear indices
     var searchCurrentIndex: Int = -1
 
-    private val _screen = MutableStateFlow<List<List<TerminalCell>>>(cells.map { it.toList() }.toList())
+    private fun snapshotScreen(): List<List<TerminalCell>> =
+        cells.map { row -> row.map { it.copy() } }
+
+    private val _screen = MutableStateFlow(snapshotScreen())
     val screen: StateFlow<List<List<TerminalCell>>> = _screen.asStateFlow()
 
     private val _selection = MutableStateFlow<Selection?>(null)
     val selection: StateFlow<Selection?> = _selection.asStateFlow()
 
     fun updateScreen() {
-        _screen.value = cells.map { it.toList() }.toList()
+        // Publish deep copies: TerminalCell is mutated in place, so snapshots
+        // that shared cell references would compare equal and StateFlow would
+        // never emit, leaving the Compose terminal view frozen.
+        _screen.value = snapshotScreen()
     }
 
     fun clearScreen() {
@@ -143,7 +149,6 @@ class TerminalModel(val rows: Int, val cols: Int) {
                 cursorCol = cols - 1
             }
         }
-        updateScreen()
     }
 
     fun writeString(text: String) {
@@ -193,7 +198,6 @@ class TerminalModel(val rows: Int, val cols: Int) {
         for (cell in lastRow) {
             cell.clear()
         }
-        updateScreen()
     }
 
     fun scrollDown() {

@@ -6,6 +6,22 @@
 
 ---
 
+## Port Pilot v1.3.4 (build 8) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Terminal showed no output and ignored input responses** - `TerminalModel.updateScreen()` published a list of the same mutable `TerminalCell` objects that the parser mutates in place. Because the old and new snapshots compared equal, the `StateFlow` never emitted and the Compose terminal view stayed frozen on an empty screen even though the interactive shell was connected. `updateScreen()` now publishes deep-copied snapshots, and initial screen state is a deep copy as well.
+- **Duplicate typed characters** - removed local echo in `TerminalScreen`; the remote PTY already echoes input.
+
+### Changed
+
+- Added `ShellPTY` RX/TX info logs for easier terminal diagnostics.
+- **Version bump** - `versionCode = 8`, `versionName = "1.3.4"`.
+
+---
+
 ## Port Pilot v1.3.3 (build 7) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

@@ -160,4 +160,16 @@ class TerminalModelTest {
         val mainRows = model.getVisibleRows()
         assertEquals("Main Screen", mainRows[0].map { it.char }.joinToString("").trimEnd())
     }
+
+    @Test
+    fun `updateScreen publishes a changed snapshot after in-place write`() {
+        val model = TerminalModel(2, 5)
+        val before = model.screen.value
+        model.writeChar('A')
+        model.updateScreen()
+        val after = model.screen.value
+        assertTrue(before !== after)
+        assertEquals(' ', before[0][0].char)
+        assertEquals('A', after[0][0].char)
+    }
 }

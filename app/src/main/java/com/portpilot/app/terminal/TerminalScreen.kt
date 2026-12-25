@@ -90,10 +90,7 @@ fun TerminalScreen(
         if (!isConnected || connection == null) return
         PortPilotLog.d("TerminalUI", "TX: ${text.replace("\n", "\\n").take(120)}")
         viewModel.sendShellInput(connection.id, text)
-        for (ch in text) {
-            parser.feed(ch, model)
-        }
-        model.updateScreen()
+        // The remote PTY echoes typed input, so do not mirror it locally.
         inputText = ""
     }
 
