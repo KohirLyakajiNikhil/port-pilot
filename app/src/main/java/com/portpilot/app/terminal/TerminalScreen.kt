@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -139,10 +140,10 @@ fun TerminalScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(4.dp)
             ) {
-                items(
+                itemsIndexed(
                     items = screen,
-                    key = { it.hashCode() }
-                ) { row ->
+                    key = { pos, row -> "$pos|${row.hashCode()}" }
+                ) { pos, row ->
                     TerminalRow(
                         cells = row,
                         fg = MaterialTheme.colorScheme.onSurface,

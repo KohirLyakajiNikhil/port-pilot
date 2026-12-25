@@ -6,6 +6,46 @@
 
 ---
 
+## Port Pilot v1.3.0 (build 4) — latest-dev [commit `5813a5f`]
+
+**CI run:** pending  
+**Assets:** app-debug.apk, app-release.apk
+
+### New: Real Interactive Terminal (VT100 / xterm-256color)
+
+The terminal now uses a real PTY-backed interactive shell instead of exec-per-command. Full-screen terminal apps (`vim`, `nano`, `htop`, `tmux`, `less`, `top`) work correctly.
+
+- **VT100/ANSI parsing** — 16-color, 256-color, and true-color SGR support, cursor positioning, scroll regions, line wrapping
+- **PTY shell** — persistent interactive shell via `sshj` `session.startShell()` with PTY allocation and `TERM=xterm-256color`
+- **Scrollback** — lines that scroll off-screen are retained and can be navigated
+- **Shortcut toolbar** — ESC, TAB, Backspace, Delete, arrow keys, Page Up/Down, CTRL+C/D/L/Z
+- **Command input bar** — send keystrokes to the shell with local echo
+- **Cursor** — visible blinking block cursor at current position
+- **Connection status** — shows connected/disconnected state and terminal dimensions
+
+### New: Secure Encrypted Backup
+
+Backups now actually serialize and encrypt all your data instead of simulating:
+
+- **Full data export** — connections, snippets, alert rules, and AI configuration are serialized to JSON
+- **Password-based encryption** — PBKDF2 (100,000 iterations) + AES-256-GCM encryption with random salt and IV
+- **Portable format** — encrypted backup string can be saved to a file and restored on any device
+- **Backup history** — tracks backup timestamp, file size, encryption status, and checksum
+- **Restore from payload** — paste an encrypted backup string to restore all data
+
+### Fixed
+
+- **SSH key loading errors** — clear error messages for truncated/incomplete private keys (including "Last unit does not have enough valid bits"), missing passphrases, and unsupported formats
+- **Terminal key reuse** — LazyColumn items use stable keys to prevent wrong item recycling
+- **Unused imports/variables** — cleaned up across all modified files
+
+### Changed
+
+- **Version bump** — `versionCode = 4`, `versionName = "1.3.0"`
+- **CI per-version releases** — versioned Git tags (`v1.3.0`) and dedicated GitHub releases with APKs and release notes, in addition to the rolling `latest-dev` tag
+- **Removed duplicate `ui/TerminalScreen.kt`** — dead code removed; `terminal/TerminalScreen.kt` is the single source
+
+
 ## Port Pilot v1.2.0 (build 3) — latest-dev [pending CI run #51596463326]
 
 **Commit:** `e9e43b2` — "Add AI assistant with multi-provider support, encrypted API keys, and safety layer"

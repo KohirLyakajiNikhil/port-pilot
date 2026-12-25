@@ -315,12 +315,33 @@ class SshConnectionManager private constructor(private val context: Context) {
         val keyText = connection.privateKey?.takeIf { it.isNotBlank() }
         if (keyText != null) {
             val normalized = if (keyText.endsWith("\n")) keyText else "$keyText\n"
-            return client.loadKeys(normalized, null, passwordFinder)
+            return runCatching {
+                client.loadKeys(normalized, null, passwordFinder)
+            }.getOrElse { e ->
+                val msg = e.message ?: ""
+                val hint = if (msg.contains("enough valid bits")) {
+                    " The private key may be incomplete, truncated, or in an unsupported format. " +
+                        "Ensure the full key (including -----BEGIN/END lines) was pasted."
+                } else if (msg.contains("passphrase")) {
+                    " The key may require a passphrase."
+                } else ""
+                throw IllegalStateException("Could not load private key: ${e.message ?: e.javaClass.simpleName}$hint")
+            }
         }
 
         val path = connection.keyFilePath?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("No private key provided")
-        return client.loadKeys(path, passwordFinder)
+        return runCatching {
+            client.loadKeys(path, passwordFinder)
+        }.getOrElse { e ->
+            val msg = e.message ?: ""
+            val hint = if (msg.contains("enough valid bits")) {
+                " The key file may be incomplete or in an unsupported format."
+            } else if (msg.contains("passphrase")) {
+                " The key file may require a passphrase."
+            } else ""
+            throw IllegalStateException("Could not load private key from $path: ${e.message ?: e.javaClass.simpleName}$hint")
+        }
     }
 
     // ------------------------------------------------------------------ commands
