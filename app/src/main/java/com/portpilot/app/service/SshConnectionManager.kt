@@ -32,6 +32,7 @@ import net.schmizz.sshj.connection.channel.Channel
 import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
 import net.schmizz.sshj.connection.channel.direct.Parameters
 import net.schmizz.sshj.connection.channel.direct.Session
+import net.schmizz.sshj.connection.channel.direct.SessionChannel
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.InputStream
@@ -353,6 +354,7 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
 
     fun disconnect(connectionId: String) {
+        closeShell(connectionId)
         synchronized(stateLock) {
             connectJobs.remove(connectionId)?.cancel()
             connectingClients.remove(connectionId)?.let(::closeClient)
@@ -547,6 +549,21 @@ class SshConnectionManager private constructor(private val context: Context) {
                 PortPilotLog.e("ShellPTY", "write failed: ${t.javaClass.simpleName}: ${t.message}", t)
             }
         }
+
+        fun resize(cols: Int, rows: Int) {
+            if (isClosed) return
+            try {
+                val channel = session as? SessionChannel
+                if (channel == null) {
+                    PortPilotLog.w("ShellPTY", "resize ignored: session is not a SessionChannel")
+                    return
+                }
+                channel.changeWindowDimensions(cols, rows, cols * 8, rows * 16)
+                PortPilotLog.i("ShellPTY", "resized PTY to ${cols}x$rows")
+            } catch (t: Throwable) {
+                PortPilotLog.e("ShellPTY", "resize failed: ${t.javaClass.simpleName}: ${t.message}", t)
+            }
+        }
     }
 
     /**
@@ -557,6 +574,8 @@ class SshConnectionManager private constructor(private val context: Context) {
     fun startShell(
         connectionId: String,
         termType: String = "xterm-256color",
+        cols: Int = 80,
+        rows: Int = 24,
         onOutput: (String) -> Unit,
         onStarted: (Boolean) -> Unit = {}
     ) {
@@ -578,9 +597,11 @@ class SshConnectionManager private constructor(private val context: Context) {
                 // The PTY request carries TERM. Do not send a separate env request:
                 // OpenSSH rejects it unless AcceptEnv includes TERM, and sshj throws
                 // ConnectionException("Request failed") in that case.
-                session.allocatePTY(terminal, 80, 24, 0, 0, emptyMap())
+                val initialCols = cols.coerceIn(1, 400)
+                val initialRows = rows.coerceIn(1, 300)
+                session.allocatePTY(terminal, initialCols, initialRows, initialCols * 8, initialRows * 16, emptyMap())
                 val io = session.startShell()
-                PortPilotLog.i("Shell", "Interactive shell started (TERM=$terminal)")
+                PortPilotLog.i("Shell", "Interactive shell started (TERM=$terminal, ${initialCols}x$initialRows)")
 
                 val shellSession = ShellSession(session, io)
                 shell = shellSession
@@ -629,6 +650,11 @@ class SshConnectionManager private constructor(private val context: Context) {
         PortPilotLog.i("ShellPTY", "TX ${text.length} chars (session=${shell != null}, closed=${shell?.isClosed})")
         if (shell == null) return
         scope.launch(shellWriter) { shell.send(text) }
+    }
+
+    fun resizeShell(connectionId: String, cols: Int, rows: Int) {
+        val shell = shellSessions[connectionId] ?: return
+        scope.launch(shellWriter) { shell.resize(cols, rows) }
     }
 
     fun closeShell(connectionId: String) {

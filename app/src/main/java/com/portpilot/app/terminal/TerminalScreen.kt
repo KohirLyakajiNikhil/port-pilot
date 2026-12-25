@@ -1,25 +1,37 @@
 package com.portpilot.app.terminal
 
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,11 +39,12 @@ import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 import com.portpilot.app.util.PortPilotLog
+import kotlinx.coroutines.flow.collect
 
 const val TERMINAL_ROWS = 24
 const val TERMINAL_COLS = 80
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TerminalScreen(
     connection: Connection?,
@@ -39,11 +52,11 @@ fun TerminalScreen(
     viewModel: AppViewModel,
     modifier: Modifier = Modifier
 ) {
-    val model = remember { TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS) }
-    val parser = remember { AnsiParser() }
+    val model = viewModel.terminalModel
+    val shellStarted by viewModel.terminalShellStarted.collectAsState()
     val settings by viewModel.settings.collectAsState()
-    val density = LocalDensity.current
-    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     fun fontSizeFor(setting: String): Float = when (setting) {
         "Small" -> 12f
@@ -55,38 +68,19 @@ fun TerminalScreen(
     var fontSize by remember { mutableStateOf(fontSizeFor(settings.terminalFontSize)) }
     var showToolbar by remember { mutableStateOf(true) }
     var isSplitScreen by remember { mutableStateOf(false) }
-    var shellStarted by remember { mutableStateOf(false) }
+    var gridLabel by remember { mutableStateOf("${model.cols}×${model.rows}") }
+    val splitModel = remember { TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS) }
 
     LaunchedEffect(settings.terminalFontSize) {
         fontSize = fontSizeFor(settings.terminalFontSize)
     }
 
+    // The shell is owned by the ViewModel, so returning to the Terminal tab
+    // re-attaches to the existing session instead of restarting it and losing
+    // output produced while the tab was in the background.
     LaunchedEffect(connection?.id, isConnected) {
-        PortPilotLog.d("TerminalUI", "LaunchedEffect: connectionId=${connection?.id}, isConnected=$isConnected, shellStarted=$shellStarted")
-        if (isConnected && connection != null && !shellStarted) {
-            viewModel.startShell(
-                connectionId = connection.id,
-                onOutput = { output ->
-                    PortPilotLog.d("TerminalUI", "RX $output.length chars: ${output.replace("\n", "\\n").take(120)}")
-                    for (ch in output) {
-                        parser.feed(ch, model)
-                    }
-                    model.updateScreen()
-                },
-                onStarted = { started ->
-                    PortPilotLog.d("TerminalUI", "Shell started=$started for ${connection?.id}")
-                    shellStarted = started
-                    if (!started) {
-                        model.clearScreen()
-                        model.writeString("Failed to start interactive shell.\n")
-                        model.updateScreen()
-                    }
-                }
-            )
-        }
-        if (!isConnected) {
-            shellStarted = false
-            viewModel.closeShell(connection?.id ?: "")
+        if (isConnected && connection != null) {
+            viewModel.ensureTerminalShell(connection.id)
         }
     }
 
@@ -98,6 +92,12 @@ fun TerminalScreen(
         inputText = ""
     }
 
+    fun submitInput() {
+        if (inputText.isNotEmpty()) {
+            sendInput(inputText + "\r")
+        }
+    }
+
     fun sendKey(key: Key) {
         if (!isConnected || connection == null) return
         when (key) {
@@ -106,19 +106,26 @@ fun TerminalScreen(
             Key.Escape -> sendInput("\u001B")
             Key.Backspace -> sendInput("\u007F")
             Key.Delete -> sendInput("\u001B[3~")
+            Key.DirectionUp -> sendInput("\u001B[A")
+            Key.DirectionDown -> sendInput("\u001B[B")
+            Key.DirectionRight -> sendInput("\u001B[C")
+            Key.DirectionLeft -> sendInput("\u001B[D")
+            Key.Home -> sendInput("\u001B[H")
+            Key.MoveEnd -> sendInput("\u001B[F")
             else -> Unit
         }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = if (connection != null) "${connection.username}@${connection.host}:${connection.port}" else "Terminal",
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
             )
             Spacer(modifier = Modifier.weight(1f))
             if (shellStarted) {
@@ -136,11 +143,29 @@ fun TerminalScreen(
                     modifier = Modifier.size(16.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            IconButton(onClick = {
-                model.clearScreen()
-                model.updateScreen()
-            }) {
+            IconButton(
+                onClick = {
+                    val text = model.getTranscriptText()
+                    if (text.isNotEmpty()) {
+                        clipboard.setText(AnnotatedString(text))
+                        Toast.makeText(context, "Terminal copied", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_content_copy),
+                    contentDescription = "Copy terminal",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                onClick = {
+                    model.clearAll()
+                    model.updateScreen()
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_delete_sweep),
                     contentDescription = "Clear terminal",
@@ -150,33 +175,52 @@ fun TerminalScreen(
         }
         HorizontalDivider()
 
-        if (isSplitScreen) {
-            Row(
-                modifier = Modifier.weight(1f).fillMaxSize()
-            ) {
+        // The terminal viewport is measured so the terminal grid and the remote
+        // PTY match the actual area on the phone (including while the keyboard
+        // is open), instead of forcing every line to wrap at 80 columns.
+        BoxWithConstraints(
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            val paneWidthDp = if (isSplitScreen) maxWidth.value / 2f else maxWidth.value
+            val viewportHeightDp = maxHeight.value
+            val charWidthDp = (fontSize * 0.62f).coerceAtLeast(1f)
+            val lineHeightDp = (fontSize * 1.25f).coerceAtLeast(1f)
+            val desiredCols = ((paneWidthDp - 8f) / charWidthDp).toInt().coerceIn(20, 200)
+            val desiredRows = ((viewportHeightDp - 8f) / lineHeightDp).toInt().coerceIn(6, 80)
+
+            LaunchedEffect(desiredCols, desiredRows) {
+                if (model.cols != desiredCols || model.rows != desiredRows) {
+                    viewModel.resizeTerminal(desiredCols, desiredRows)
+                    gridLabel = "${model.cols}×${model.rows}"
+                }
+            }
+
+            if (isSplitScreen) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    TerminalDisplay(
+                        model = model,
+                        fontSize = fontSize,
+                        showCursor = shellStarted,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    TerminalDisplay(
+                        model = splitModel,
+                        fontSize = fontSize,
+                        showCursor = false,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+            } else {
                 TerminalDisplay(
                     model = model,
                     fontSize = fontSize,
                     showCursor = shellStarted,
-                    modifier = Modifier.weight(1f).fillMaxSize()
-                )
-                TerminalDisplay(
-                    model = TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS),
-                    fontSize = fontSize,
-                    showCursor = false,
-                    modifier = Modifier.weight(1f).fillMaxSize()
+                    modifier = Modifier.fillMaxSize()
                 )
             }
-        } else {
-            TerminalDisplay(
-                model = model,
-                fontSize = fontSize,
-                showCursor = shellStarted,
-                modifier = Modifier.weight(1f).fillMaxSize()
-            )
         }
 
-        if (showToolbar && !keyboardVisible) {
+        if (showToolbar) {
             ShortcutToolbar(
                 onKey = { key -> sendKey(key) },
                 onCtrlC = { sendInput("\u0003") },
@@ -189,7 +233,7 @@ fun TerminalScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
                 .background(MaterialTheme.colorScheme.surface),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -206,11 +250,23 @@ fun TerminalScreen(
                 value = inputText,
                 onValueChange = { inputText = it },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = {
-                    if (inputText.isNotEmpty()) sendInput(inputText + "\r")
-                }),
+                keyboardActions = KeyboardActions(
+                    onSend = { submitInput() },
+                    onDone = { submitInput() },
+                    onGo = { submitInput() }
+                ),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                            submitInput()
+                            true
+                        } else {
+                            false
+                        }
+                    },
                 enabled = shellStarted,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color(0xFF1E293B),
@@ -223,8 +279,9 @@ fun TerminalScreen(
             )
             Spacer(modifier = Modifier.width(6.dp))
             IconButton(
-                onClick = { if (inputText.isNotEmpty()) sendInput(inputText + "\r") },
-                enabled = shellStarted && inputText.isNotEmpty()
+                onClick = { submitInput() },
+                enabled = shellStarted && inputText.isNotEmpty(),
+                modifier = Modifier.size(40.dp)
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_send),
@@ -235,45 +292,52 @@ fun TerminalScreen(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (shellStarted) "● Interactive shell (VT100/${settings.defaultTerminalType})" else "● Not connected",
+                text = if (shellStarted) "● ${settings.defaultTerminalType}" else "● Not connected",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (shellStarted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                color = if (shellStarted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                maxLines = 1
             )
             Spacer(modifier = Modifier.weight(1f))
-            Row(
-                modifier = Modifier.wrapContentSize(),
-                verticalAlignment = Alignment.CenterVertically
+            Text(
+                text = "$gridLabel  •  ${fontSize.toInt()}pt",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            TextButton(
+                onClick = { fontSize = (fontSize - 1).coerceIn(10f, 24f) },
+                contentPadding = PaddingValues(horizontal = 5.dp),
+                modifier = Modifier.height(32.dp)
             ) {
-                IconButton(onClick = { isSplitScreen = !isSplitScreen }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = "Split screen",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    text = "${TERMINAL_COLS}×${TERMINAL_ROWS}  •  Font: ${fontSize.toInt()}pt",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Text("A−", style = MaterialTheme.typography.labelSmall)
+            }
+            TextButton(
+                onClick = { fontSize = (fontSize + 1).coerceIn(10f, 24f) },
+                contentPadding = PaddingValues(horizontal = 5.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Text("A+", style = MaterialTheme.typography.labelSmall)
+            }
+            TextButton(
+                onClick = { showToolbar = !showToolbar },
+                contentPadding = PaddingValues(horizontal = 5.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Text(if (showToolbar) "Hide keys" else "Keys", style = MaterialTheme.typography.labelSmall)
+            }
+            IconButton(
+                onClick = { isSplitScreen = !isSplitScreen },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_add),
+                    contentDescription = "Split screen",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                IconButton(onClick = { fontSize = (fontSize + 1).coerceIn(10f, 24f) }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = "Increase font",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(onClick = { fontSize = (fontSize - 1).coerceIn(10f, 24f) }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_delete_sweep),
-                        contentDescription = "Decrease font",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
     }
@@ -286,69 +350,100 @@ private fun TerminalDisplay(
     showCursor: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val screen by model.screen.collectAsState()
+    val snapshot by model.display.collectAsState()
     val listState = rememberLazyListState()
-    val visibleRows = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+    var followOutput by remember { mutableStateOf(true) }
 
-    // Keep the cursor row visible at the bottom of the viewport as output
-    // arrives, instead of pinning it to the top and hiding earlier output.
-    LaunchedEffect(screen, visibleRows) {
-        if (screen.isNotEmpty()) {
-            val target = (model.cursorRow - visibleRows + 1).coerceIn(0, screen.lastIndex)
-            if (listState.firstVisibleItemIndex != target) {
-                listState.scrollToItem(target)
+    // While the user is reading history, do not yank the view back to the
+    // prompt on new output. Follow the tail again once they scroll to the end.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()
+                followOutput = last == null || last.index >= info.totalItemsCount - 1
             }
+        }
+    }
+
+    LaunchedEffect(snapshot.lines.size, snapshot.cursorLine, followOutput) {
+        if (followOutput && snapshot.lines.isNotEmpty()) {
+            listState.scrollToItem(snapshot.lines.lastIndex)
         }
     }
 
     Box(
         modifier = modifier.background(Color(0xFF000000))
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(4.dp)
-        ) {
-            itemsIndexed(
-                items = screen,
-                key = { index, row -> "$index|${row.hashCode()}" }
-            ) { _, row ->
-                TerminalRow(
-                    cells = row,
-                    fg = Color(0xFFE2E8F0),
-                    fontSize = fontSize
-                )
+        SelectionContainer {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(4.dp)
+            ) {
+                itemsIndexed(
+                    items = snapshot.lines,
+                    key = { index, row -> "$index|${row.hashCode()}" }
+                ) { index, row ->
+                    val isCursorRow = showCursor && !snapshot.cursorHidden && index == snapshot.cursorLine
+                    TerminalRow(
+                        cells = row,
+                        fontSize = fontSize,
+                        cursorCol = if (isCursorRow) snapshot.cursorCol else null
+                    )
+                }
             }
         }
 
-        if (showCursor && !model.cursorHidden) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        start = (model.cursorCol * 7.2f).dp,
-                        top = (model.cursorRow * (fontSize + 4)).dp
-                    )
-                    .size(6.dp, (fontSize + 2).dp)
-                    .background(Color(0xFF00FF00))
-            )
+        if (!followOutput && snapshot.lines.size > 8) {
+            SmallFloatingActionButton(
+                onClick = { followOutput = true },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_arrow_downward),
+                    contentDescription = "Jump to latest output"
+                )
+            }
         }
     }
+}
+
+private val DefaultTerminalFg = Color(0xFFE2E8F0)
+private val DefaultTerminalBg = Color(0xFF000000)
+
+// The parser keeps the classic dim ANSI 30-37 palette (asserted by tests),
+// which is nearly illegible on a black phone screen (dark blue, dark green,
+// pure black, ...). Remap those exact colors to brighter equivalents at render
+// time only, leaving 256-color / truecolor output untouched.
+private val DimAnsiToReadable = mapOf(
+    0xFF000000.toInt() to Color(0xFF94A3B8),
+    0xFF800000.toInt() to Color(0xFFF87171),
+    0xFF008000.toInt() to Color(0xFF4ADE80),
+    0xFF808000.toInt() to Color(0xFFFACC15),
+    0xFF000080.toInt() to Color(0xFF60A5FA),
+    0xFF800080.toInt() to Color(0xFFC084FC),
+    0xFF008080.toInt() to Color(0xFF2DD4BF),
+    0xFFC0C0C0.toInt() to Color(0xFFE2E8F0)
+)
+
+private fun readableForeground(color: Color?): Color? {
+    if (color == null) return null
+    return DimAnsiToReadable[color.toArgb()] ?: color
 }
 
 @Composable
 private fun TerminalRow(
     cells: List<TerminalCell>,
-    fg: Color,
-    fontSize: Float
+    fontSize: Float,
+    cursorCol: Int?
 ) {
     val annotated = buildAnnotatedString {
         var i = 0
         while (i < cells.size) {
             val cell = cells[i]
-            val cellColor = cell.foreground ?: fg
-            val cellBg = cell.background
-            val reverse = cell.reverse
 
             var end = i + 1
             while (end < cells.size) {
@@ -364,31 +459,44 @@ private fun TerminalRow(
                 }
             }
 
-            val text = cells.subList(i, end).joinToString("") { it.char.toString() }
-            val displayColor = if (reverse) cellBg ?: fg else cellColor
-            val bgColor = if (reverse) cellColor else cellBg
+            val fgColor = readableForeground(cell.foreground) ?: DefaultTerminalFg
+            val bgColor = cell.background ?: DefaultTerminalBg
+            val displayColor = if (cell.reverse) bgColor else fgColor
+            val displayBg = if (cell.reverse) fgColor else cell.background
 
-            val style = SpanStyle(
-                color = displayColor,
-                background = bgColor ?: Color.Transparent,
-                fontWeight = if (cell.bold) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
-                textDecoration = if (cell.underline) TextDecoration.Underline else null,
-                fontFamily = FontFamily.Monospace,
-                fontSize = fontSize.sp
+            val text = cells.subList(i, end).joinToString("") { it.char.toString() }
+            pushStyle(
+                SpanStyle(
+                    color = displayColor,
+                    background = displayBg ?: Color.Transparent,
+                    fontWeight = if (cell.bold) FontWeight.Bold else FontWeight.Normal,
+                    textDecoration = if (cell.underline) TextDecoration.Underline else null
+                )
             )
-            // Build each styled run in its own scope (pushStyle without popStyle is OK here)
-            val styledRun = buildAnnotatedString {
-                pushStyle(style)
-                append(text)
-            }
-            append(styledRun)
+            append(text)
+            pop()
             i = end
+        }
+
+        // Draw the cursor as an inverted block on the cursor cell so it lines
+        // up with the row regardless of scrollback/wrapping.
+        if (cursorCol != null && cursorCol in cells.indices) {
+            addStyle(
+                SpanStyle(color = Color(0xFF0F172A), background = DefaultTerminalFg),
+                cursorCol,
+                cursorCol + 1
+            )
         }
     }
 
     Text(
         text = annotated,
-        style = MaterialTheme.typography.bodyMedium,
+        style = TextStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = fontSize.sp,
+            lineHeight = (fontSize * 1.25f).sp,
+            color = DefaultTerminalFg
+        ),
         modifier = Modifier.fillMaxWidth()
     )
 }
@@ -405,22 +513,23 @@ private fun ShortcutToolbar(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             ShortcutButton(label = "ESC", onClick = { onKey(Key.Escape) })
-            ShortcutButton(label = "TAB", onClick = { onKey(Key.Tab) })
-            ShortcutButton(label = "BS", onClick = { onKey(Key.Backspace) })
-            ShortcutButton(label = "DEL", onClick = { onKey(Key.Delete) })
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
             ShortcutButton(label = "CTRL+C", onClick = onCtrlC)
+            ShortcutButton(label = "TAB", onClick = { onKey(Key.Tab) })
+            ShortcutButton(label = "↑", onClick = { onKey(Key.DirectionUp) })
+            ShortcutButton(label = "↓", onClick = { onKey(Key.DirectionDown) })
+            ShortcutButton(label = "←", onClick = { onKey(Key.DirectionLeft) })
+            ShortcutButton(label = "→", onClick = { onKey(Key.DirectionRight) })
             ShortcutButton(label = "CTRL+D", onClick = onCtrlD)
             ShortcutButton(label = "CTRL+L", onClick = onCtrlL)
             ShortcutButton(label = "CTRL+Z", onClick = onCtrlZ)
+            ShortcutButton(label = "BS", onClick = { onKey(Key.Backspace) })
+            ShortcutButton(label = "DEL", onClick = { onKey(Key.Delete) })
         }
     }
 }
@@ -433,7 +542,8 @@ private fun ShortcutButton(label: String, onClick: () -> Unit) {
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant
         ),
-        modifier = Modifier.padding(2.dp)
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+        modifier = Modifier.height(32.dp)
     ) {
         Text(
             text = label,

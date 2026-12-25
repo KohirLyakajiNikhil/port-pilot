@@ -29,6 +29,10 @@ import com.portpilot.app.data.BackupResult
 import com.portpilot.app.data.AppSettings
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
+import com.portpilot.app.terminal.AnsiParser
+import com.portpilot.app.terminal.TERMINAL_COLS
+import com.portpilot.app.terminal.TERMINAL_ROWS
+import com.portpilot.app.terminal.TerminalModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -73,6 +77,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val shellOutput: StateFlow<String?> = _shellOutput.asStateFlow()
 
     private var shellScopeJob: Job? = null
+
+    // Interactive terminal lives in the ViewModel so the screen contents,
+    // scrollback and shell session survive tab switches, rotation and the app
+    // going to the background (the ViewModel and foreground SSH service stay
+    // alive while the activity is not visible).
+    val terminalModel = TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS)
+    private val terminalParser = AnsiParser()
+    private val _terminalShellStarted = MutableStateFlow(false)
+    val terminalShellStarted: StateFlow<Boolean> = _terminalShellStarted.asStateFlow()
+    private var terminalShellConnectionId: String? = null
+    private var terminalShellStarting = false
+    private var terminalCols = TERMINAL_COLS
+    private var terminalRows = TERMINAL_ROWS
 
     private val _sftpState = MutableStateFlow(SftpUiState())
     val sftpState: StateFlow<SftpUiState> = _sftpState.asStateFlow()
@@ -152,6 +169,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 if (existing != null) {
                     reconnectJobs.remove(toSave.id)?.cancel()
+                    closeShell(toSave.id)
                     connectionManager.disconnect(toSave.id)
                     ConnectionRepository.saveConnection(toSave)
                     if (_selectedConnection.value?.id == toSave.id) {
@@ -181,6 +199,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteConnection(id: String) {
         reconnectJobs.remove(id)?.cancel()
+        closeShell(id)
         viewModelScope.launch {
             connectionManager.disconnect(id)
             ConnectionRepository.deleteConnection(id)
@@ -231,6 +250,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 startStatsMonitoring(connection.id)
                 if (connection.autoReconnect) startAutoReconnectWatcher(connection)
+                if (terminalShellConnectionId == connection.id && !terminalShellStarting && !connectionManager.isShellOpen(connection.id)) {
+                    ensureTerminalShell(connection.id)
+                }
             } else {
                 appendTerminal(listOf("— Connection failed: ${status.errorMessage ?: "unknown error"} —"))
                 if (_selectedConnection.value?.id == connection.id) {
@@ -288,6 +310,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnect(connectionId: String? = null) {
         val id = connectionId ?: _selectedConnection.value?.id ?: return
         reconnectJobs.remove(id)?.cancel()
+        closeShell(id)
         connectionManager.disconnect(id)
         if (_pendingHostKey.value?.connectionId == id) _pendingHostKey.value = null
         viewModelScope.launch {
@@ -319,13 +342,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------------ interactive shell / PTY
 
-    fun startShell(connectionId: String, onOutput: (String) -> Unit, onStarted: (Boolean) -> Unit = {}) {
+    /**
+     * Starts the persistent terminal shell for [connectionId] if it is not
+     * already running. Output is parsed into [terminalModel], which stays alive
+     * across tab switches and screen rotation.
+     */
+    fun ensureTerminalShell(connectionId: String) {
+        if (terminalShellConnectionId == connectionId &&
+            (terminalShellStarting || (_terminalShellStarted.value && connectionManager.isShellOpen(connectionId)))
+        ) {
+            return
+        }
+        val previous = terminalShellConnectionId
+        if (previous != null && previous != connectionId) {
+            connectionManager.closeShell(previous)
+        }
+        terminalShellConnectionId = connectionId
+        terminalShellStarting = true
+        val startCols = terminalCols
+        val startRows = terminalRows
         connectionManager.startShell(
             connectionId = connectionId,
             termType = _settings.value.defaultTerminalType,
-            onOutput = onOutput,
-            onStarted = onStarted
+            cols = startCols,
+            rows = startRows,
+            onOutput = { text ->
+                for (ch in text) {
+                    terminalParser.feed(ch, terminalModel)
+                }
+                terminalModel.updateScreen()
+            },
+            onStarted = { started ->
+                terminalShellStarting = false
+                if (terminalShellConnectionId != connectionId) {
+                    if (started) connectionManager.closeShell(connectionId)
+                    return@startShell
+                }
+                _terminalShellStarted.value = started
+                if (!started) {
+                    terminalModel.writeString("Failed to start interactive shell.\n")
+                    terminalModel.updateScreen()
+                } else if (startCols != terminalCols || startRows != terminalRows) {
+                    // The viewport changed while the shell was starting.
+                    connectionManager.resizeShell(connectionId, terminalCols, terminalRows)
+                }
+            }
         )
+    }
+
+    /** Resizes the terminal grid and remote PTY to the measured viewport. */
+    fun resizeTerminal(cols: Int, rows: Int) {
+        if (cols == terminalCols && rows == terminalRows) return
+        terminalCols = cols
+        terminalRows = rows
+        terminalModel.resize(rows, cols)
+        val id = terminalShellConnectionId
+        if (id != null && _terminalShellStarted.value && connectionManager.isShellOpen(id)) {
+            connectionManager.resizeShell(id, cols, rows)
+        }
+    }
+
+    private fun closeTerminalShell(connectionId: String) {
+        connectionManager.closeShell(connectionId)
+        if (terminalShellConnectionId == connectionId) {
+            terminalShellStarting = false
+            _terminalShellStarted.value = false
+        }
     }
 
     private fun startAutoReconnectWatcher(connection: Connection) {
@@ -337,6 +419,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (connectionManager.isConnectionAlive(connection.id)) continue
 
                 appendTerminal(listOf("", "— Connection lost. Reconnecting… —"))
+                if (terminalShellConnectionId == connection.id) {
+                    closeShell(connection.id)
+                }
                 _status.value = ConnectionStatus(
                     connectionId = connection.id,
                     isConnected = false,
@@ -360,6 +445,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         loadConnections()
                         startStatsMonitoring(connection.id)
+                        if (terminalShellConnectionId == connection.id) {
+                            ensureTerminalShell(connection.id)
+                        }
                         reconnected = true
                         break
                     }
@@ -385,8 +473,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val ids = (_connections.value.map { it.id } + connectionManager.getConnectedConnectionIds()).distinct()
             ids.forEach { id ->
                 reconnectJobs.remove(id)?.cancel()
+                closeShell(id)
                 connectionManager.disconnect(id)
             }
+            terminalShellConnectionId?.let { closeTerminalShell(it) }
+            terminalShellConnectionId = null
+            terminalModel.clearAll()
             stopStatsMonitoring()
             runCatching { ConnectionRepository.clearAllData() }
             runCatching { HostKeyRepository.clearAll() }
@@ -411,7 +503,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeShell(connectionId: String) {
-        connectionManager.closeShell(connectionId)
+        closeTerminalShell(connectionId)
         shellScopeJob?.cancel()
         shellScopeJob = null
         _shellOutput.value = null

@@ -30,7 +30,7 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:windowSoftInputMode="stateVisible|adjustResize"
-            android:configChanges="orientation|keyboardHidden|screenSize|uiMode">
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

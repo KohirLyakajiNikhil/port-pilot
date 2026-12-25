@@ -61,8 +61,30 @@ data class ScrollbackLine(
     val wrapped: Boolean = false
 )
 
-class TerminalModel(val rows: Int, val cols: Int) {
-    val cells = Array(rows) { Array(cols) { TerminalCell() } }
+/**
+ * Immutable view of what should be drawn: scrollback lines followed by the
+ * visible screen (or only the visible screen while the alternate buffer is
+ * active), plus the cursor position in that combined list.
+ *
+ * Deliberately not a data class: every published snapshot is a fresh instance
+ * so StateFlow always emits, without deep-comparing thousands of cells.
+ */
+class TerminalSnapshot(
+    val lines: List<List<TerminalCell>>,
+    val cursorLine: Int,
+    val cursorCol: Int,
+    val cursorHidden: Boolean,
+    val scrollbackCount: Int,
+    val alternateScreen: Boolean
+)
+
+class TerminalModel(rows: Int, cols: Int) {
+    var rows: Int = rows
+        private set
+    var cols: Int = cols
+        private set
+    var cells = Array(rows) { Array(cols) { TerminalCell() } }
+        private set
     var cursorRow: Int = 0
     var cursorCol: Int = 0
     var scrollRegionTop: Int = 0
@@ -71,11 +93,14 @@ class TerminalModel(val rows: Int, val cols: Int) {
     var wrapMode: Boolean = true
     var insertMode: Boolean = false
     var alternateScreen: Boolean = false
-    private val altScreen = Array(rows) { Array(cols) { TerminalCell() } }
+    private var altScreen = Array(rows) { Array(cols) { TerminalCell() } }
     var currentAttrs = AnsiColor()
 
-    // Scrollback buffer — stores lines that scroll off the visible area.
-    private val scrollback = mutableListOf<ScrollbackLine>()
+    // Scrollback buffer — stores immutable copies of lines that scroll off the
+    // top of the screen. Kept as snapshots (never mutated in place) so the
+    // display list can reference them without copying the whole history on
+    // every output chunk.
+    private val scrollback = ArrayDeque<ScrollbackLine>()
     var maxScrollback: Int = 5000
 
     // Text selection
@@ -94,14 +119,50 @@ class TerminalModel(val rows: Int, val cols: Int) {
     private val _screen = MutableStateFlow(snapshotScreen())
     val screen: StateFlow<List<List<TerminalCell>>> = _screen.asStateFlow()
 
+    private fun buildSnapshot(): TerminalSnapshot {
+        val visible = snapshotScreen()
+        val withHistory = !alternateScreen && scrollback.isNotEmpty()
+        val lines: List<List<TerminalCell>> = if (withHistory) {
+            ArrayList<List<TerminalCell>>(scrollback.size + visible.size).apply {
+                for (line in scrollback) add(line.cells)
+                addAll(visible)
+            }
+        } else {
+            visible
+        }
+        return TerminalSnapshot(
+            lines = lines,
+            cursorLine = (if (withHistory) scrollback.size else 0) + cursorRow,
+            cursorCol = cursorCol,
+            cursorHidden = cursorHidden,
+            scrollbackCount = if (withHistory) scrollback.size else 0,
+            alternateScreen = alternateScreen
+        )
+    }
+
+    private val _display = MutableStateFlow(buildSnapshot())
+    val display: StateFlow<TerminalSnapshot> = _display.asStateFlow()
+
     private val _selection = MutableStateFlow<Selection?>(null)
     val selection: StateFlow<Selection?> = _selection.asStateFlow()
 
     fun updateScreen() {
-        // Publish deep copies: TerminalCell is mutated in place, so snapshots
-        // that shared cell references would compare equal and StateFlow would
-        // never emit, leaving the Compose terminal view frozen.
+        // Publish deep copies of the visible rows: TerminalCell is mutated in
+        // place, so snapshots that shared cell references would compare equal
+        // and StateFlow would never emit, leaving the Compose view frozen.
+        // Scrollback rows are already immutable snapshots and are reused as-is.
         _screen.value = snapshotScreen()
+        _display.value = buildSnapshot()
+    }
+
+    fun clearScrollback() {
+        scrollback.clear()
+        updateScreen()
+    }
+
+    fun clearAll() {
+        clearScrollback()
+        clearScreen()
     }
 
     fun clearScreen() {
@@ -114,6 +175,54 @@ class TerminalModel(val rows: Int, val cols: Int) {
         cursorCol = 0
         clearSelection()
         updateScreen()
+    }
+
+    /**
+     * Re-sizes the terminal grid to match the on-screen viewport / remote PTY.
+     * Existing rows are kept anchored to the bottom so the prompt stays visible
+     * when the keyboard opens or closes; columns are left-aligned and truncated
+     * or padded as needed (the remote shell redraws the prompt on SIGWINCH).
+     */
+    fun resize(newRows: Int, newCols: Int) {
+        val r = newRows.coerceIn(1, 300)
+        val c = newCols.coerceIn(1, 400)
+        if (r == rows && c == cols) return
+        val resized = Array(r) { Array(c) { TerminalCell() } }
+        val rowOffset = r - rows
+        for (oldRow in 0 until rows) {
+            val targetRow = oldRow + rowOffset
+            if (targetRow !in 0 until r) continue
+            val src = cells[oldRow]
+            for (oldCol in 0 until minOf(cols, c)) {
+                resized[targetRow][oldCol] = src[oldCol].copy()
+            }
+        }
+        cells = resized
+        altScreen = Array(r) { Array(c) { TerminalCell() } }
+        rows = r
+        cols = c
+        cursorRow = (cursorRow + rowOffset).coerceIn(0, r - 1)
+        cursorCol = cursorCol.coerceIn(0, c - 1)
+        scrollRegionTop = 0
+        scrollRegionBottom = r - 1
+        clearSelection()
+        clearSearch()
+        updateScreen()
+    }
+
+    /** Full transcript (scrollback + visible screen) with trailing blanks trimmed. */
+    fun getTranscriptText(): String {
+        val all = ArrayList<List<TerminalCell>>()
+        if (!alternateScreen) {
+            for (line in scrollback) all.add(line.cells)
+        }
+        all.addAll(snapshotScreen())
+        val rendered = all.map { row ->
+            var end = row.size
+            while (end > 0 && row[end - 1].char == ' ' && row[end - 1].background == null) end--
+            row.subList(0, end).joinToString("") { it.char.toString() }
+        }
+        return rendered.dropLastWhile { it.isEmpty() }.joinToString("\n")
     }
 
     fun clearLine(row: Int) {
@@ -184,11 +293,15 @@ class TerminalModel(val rows: Int, val cols: Int) {
     }
 
     fun scrollUp() {
-        // Push the top scroll-region line into scrollback before it disappears.
-        val line = cells[scrollRegionTop].map { it.copy() }.toList()
-        scrollback.add(ScrollbackLine(line))
-        if (scrollback.size > maxScrollback) {
-            scrollback.removeAt(0)
+        // Push the top line into scrollback before it disappears. Only capture
+        // real screen history: not while a full-screen alternate buffer (vim,
+        // htop, less) is active, and not for sub-region scrolls.
+        if (!alternateScreen && scrollRegionTop == 0) {
+            val line = cells[scrollRegionTop].map { it.copy() }.toList()
+            scrollback.addLast(ScrollbackLine(line))
+            while (scrollback.size > maxScrollback) {
+                scrollback.removeFirst()
+            }
         }
 
         for (i in scrollRegionTop until scrollRegionBottom) {
@@ -202,20 +315,14 @@ class TerminalModel(val rows: Int, val cols: Int) {
 
     fun scrollDown() {
         if (scrollback.isEmpty()) return
-        // Pull the last scrollback line back into the bottom of the scroll region.
-        val line = scrollback.removeAt(scrollback.size - 1)
+        // Pull the last scrollback line back into the top of the scroll region.
+        val line = scrollback.removeLast()
         for (i in scrollRegionBottom downTo scrollRegionTop + 1) {
             cells[i] = cells[i - 1].copyOf()
         }
-        for (i in cells.indices) {
-            cells[scrollRegionTop][i] = TerminalCell(
-                char = line.cells.getOrNull(i)?.char ?: ' ',
-                foreground = line.cells.getOrNull(i)?.foreground,
-                background = line.cells.getOrNull(i)?.background,
-                bold = line.cells.getOrNull(i)?.bold ?: false,
-                underline = line.cells.getOrNull(i)?.underline ?: false,
-                reverse = line.cells.getOrNull(i)?.reverse ?: false
-            )
+        for (i in cells[scrollRegionTop].indices) {
+            val src = line.cells.getOrNull(i)
+            cells[scrollRegionTop][i] = if (src != null) src.copy() else TerminalCell()
         }
         updateScreen()
     }

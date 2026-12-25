@@ -1,16 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:name="rotationGroup"
-        android:pivotX="54"
-        android:pivotY="54"
-        android:rotation="0">
-        <path
-            android:name="v"
-            android:fillColor="#6366F1"
-            android:pathData="M54,2C34.5,2,2,34.5,2,54c0,19.5,15.5,52,52,52c19.5,0,52,-15.5,52,-52C106,34.5,73.5,2,54,2z"/>
-    </group>
+    <path android:name="bg" android:pathData="M54,4a50,50 0 1 1 0,100a50,50 0 1 1 0,-100z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="6"
+                android:startY="6"
+                android:endX="102"
+                android:endY="102"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF0B1220" />
+                <item android:offset="0.5" android:color="#FF1E1B4B" />
+                <item android:offset="1.0" android:color="#FF0E7490" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:name="glow"
+        android:pathData="M54,54m-32,0a32,32 0,1 1,64 0a32,32 0,1 1,-64 0"
+        android:fillColor="#1F22D3EE" />
+    <path
+        android:name="window"
+        android:pathData="M36,34h36a7,7 0 0 1 7,7v26a7,7 0 0 1 -7,7h-36a7,7 0 0 1 -7,-7v-26a7,7 0 0 1 7,-7z"
+        android:fillColor="#FF0B1220"
+        android:strokeColor="#FF67E8F9"
+        android:strokeWidth="2.4"
+        android:strokeLineJoin="round" />
+    <path
+        android:name="titleDivider"
+        android:pathData="M31,46.5h46"
+        android:strokeColor="#FF1E3A5F"
+        android:strokeWidth="1.2" />
+    <path
+        android:name="dotRed"
+        android:pathData="M36,39.6a1.5,1.5 0 1 1 0,3a1.5,1.5 0 1 1 0,-3z"
+        android:fillColor="#FFF87171" />
+    <path
+        android:name="dotAmber"
+        android:pathData="M42,39.6a1.5,1.5 0 1 1 0,3a1.5,1.5 0 1 1 0,-3z"
+        android:fillColor="#FFFBBF24" />
+    <path
+        android:name="dotGreen"
+        android:pathData="M48,39.6a1.5,1.5 0 1 1 0,3a1.5,1.5 0 1 1 0,-3z"
+        android:fillColor="#FF4ADE80" />
+    <path
+        android:name="linkDotHalo"
+        android:pathData="M72,41m-3.6,0a3.6,3.6 0,1 1,7.2 0a3.6,3.6 0,1 1,-7.2 0"
+        android:fillColor="#3334D399" />
+    <path
+        android:name="linkDot"
+        android:pathData="M72,41m-2.1,0a2.1,2.1 0,1 1,4.2 0a2.1,2.1 0,1 1,-4.2 0"
+        android:fillColor="#FF34D399" />
+    <path
+        android:name="chevron"
+        android:pathData="M37.5,51L46,57.5L37.5,64"
+        android:strokeColor="#FF38BDF8"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:name="cursor"
+        android:pathData="M51,60.8h16.5a1.5,1.5 0 0 1 1.5,1.5v0.2a1.5,1.5 0 0 1 -1.5,1.5h-16.5a1.5,1.5 0 0 1 -1.5,-1.5v-0.2a1.5,1.5 0 0 1 1.5,-1.5z"
+        android:fillColor="#FF34D399" />
 </vector>

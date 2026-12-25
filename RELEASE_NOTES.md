@@ -6,6 +6,34 @@
 
 ---
 
+## Port Pilot v1.3.9 (build 13) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Added
+
+- **Scrollback history in the terminal** - lines that scroll off the screen are kept (up to 5,000) and rendered above the live screen, so earlier command output is no longer lost. Scroll up to read history; the view stops following new output while you read and shows a "jump to latest" button. New output does not yank you back while reading.
+- **Copy terminal** - new copy button in the terminal header copies the whole transcript (history + visible screen); terminal rows are also selectable with long-press.
+- **Arrow / Home / End keys** in the shortcut bar (↑ ↓ ← → ESC TAB CTRL+C/D/L/Z BS DEL) as a single compact horizontally scrollable row that can be hidden with "Hide keys".
+- **"A−" / "A+" font buttons** replace the confusing icons; terminal rows use a consistent monospace line height.
+- **Persistent terminal session** - the terminal model, scrollback and shell now live in the ViewModel, so switching tabs, rotating the device, or backgrounding the app does not destroy the session or lose output; output keeps arriving while you are on another tab. Reconnecting a host automatically restarts its previous terminal session.
+- **PTY matches the phone viewport** - the terminal grid and remote PTY are sized to the measured viewport width/rows and resized (SIGWINCH) when the keyboard opens/closes or font size changes, instead of wrapping everything at 80 columns.
+
+### Fixed
+
+- **App icon was blank/empty** - replaced with a new adaptive launcher icon: navy-to-teal gradient background, terminal window with traffic-light dots, live green session indicator, cyan `>` prompt and green cursor block, plus a monochrome layer for themed icons.
+- **Hard-to-read ANSI colors on black** - dim ANSI 30-37 colors (dark blue/green/black) are rendered in brighter readable equivalents (parser palette unchanged).
+- **Cursor placement** - the cursor is now drawn as an inverted block on the actual cursor cell instead of an absolutely positioned overlay that drifted with scrolling.
+- **Enter / Done / Go** on the soft/hardware keyboard submits the typed command.
+- **Shortcut key toolbar took two rows** - now a single compact row.
+- **Disconnect / edit / delete host / clear data** now close the terminal shell cleanly.
+
+### Changed
+
+- **Version bump** - `versionCode = 13`, `versionName = "1.3.9"`.
+
+---
+
 ## Port Pilot v1.3.8 (build 12) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk
