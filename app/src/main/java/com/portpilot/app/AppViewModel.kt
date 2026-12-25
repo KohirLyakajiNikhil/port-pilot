@@ -20,6 +20,8 @@ import com.portpilot.app.data.SnippetExecution
 import com.portpilot.app.data.Tunnel
 import com.portpilot.app.data.TransferItem
 import com.portpilot.app.data.TransferStatus
+import com.portpilot.app.data.MultiServerExecution
+import com.portpilot.app.data.MultiServerResult
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
 import kotlinx.coroutines.Job
@@ -84,6 +86,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _snippetExecutions = MutableStateFlow<List<SnippetExecution>>(emptyList())
     val snippetExecutions: StateFlow<List<SnippetExecution>> = _snippetExecutions.asStateFlow()
+
+    private val _multiServerExecutions = MutableStateFlow<List<MultiServerExecution>>(emptyList())
+    val multiServerExecutions: StateFlow<List<MultiServerExecution>> = _multiServerExecutions.asStateFlow()
 
     private val _alertRules = MutableStateFlow<List<AlertRule>>(emptyList())
     val alertRules: StateFlow<List<AlertRule>> = _alertRules.asStateFlow()
@@ -601,6 +606,67 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 exitCode = 0
             )
             _snippetExecutions.value = _snippetExecutions.value + execution
+        }
+    }
+
+    // ------------------------------------------------------------------ Multi-server execution
+
+    fun executeMultiServer(command: String, serverIds: List<String>) {
+        val exec = MultiServerExecution(
+            id = java.util.UUID.randomUUID().toString(),
+            name = command.take(30),
+            command = command,
+            serverIds = serverIds,
+            status = MultiServerExecution.MultiServerStatus.RUNNING
+        )
+        _multiServerExecutions.value = _multiServerExecutions.value + exec
+
+        viewModelScope.launch {
+            val results = mutableListOf<MultiServerResult>()
+            for (serverId in serverIds) {
+                val conn = _connections.value.firstOrNull { it.id == serverId }
+                if (conn == null || !connectionManager.isConnected(serverId)) {
+                    results.add(MultiServerResult(
+                        serverId = serverId,
+                        serverName = conn?.name ?: "Unknown",
+                        command = command,
+                        output = "Not connected",
+                        exitCode = -1,
+                        success = false
+                    ))
+                    continue
+                }
+                val outputRef = mutableListOf<String>()
+                connectionManager.executeCommand(serverId, command) { output ->
+                    outputRef.add(output)
+                    results.add(MultiServerResult(
+                        serverId = serverId,
+                        serverName = conn.name,
+                        command = command,
+                        output = output,
+                        exitCode = 0,
+                        success = true
+                    ))
+                    // Update execution with current results
+                    _multiServerExecutions.value = _multiServerExecutions.value.map { e ->
+                        if (e.id == exec.id) {
+                            e.copy(results = results.toList())
+                        } else e
+                    }
+                }
+                // Wait a bit for the command to complete
+                Thread.sleep(2000)
+            }
+            // Final update
+            _multiServerExecutions.value = _multiServerExecutions.value.map { e ->
+                if (e.id == exec.id) {
+                    e.copy(
+                        results = results.toList(),
+                        status = MultiServerExecution.MultiServerStatus.COMPLETED,
+                        completedAt = System.currentTimeMillis()
+                    )
+                } else e
+            }
         }
     }
 
