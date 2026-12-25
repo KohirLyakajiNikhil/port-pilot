@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.Connection
+import com.portpilot.app.util.PortPilotLog
 
 const val TERMINAL_ROWS = 24
 const val TERMINAL_COLS = 80
@@ -57,16 +58,19 @@ fun TerminalScreen(
     }
 
     LaunchedEffect(connection?.id, isConnected) {
+        PortPilotLog.d("TerminalUI", "LaunchedEffect: connectionId=${connection?.id}, isConnected=$isConnected, shellStarted=$shellStarted")
         if (isConnected && connection != null && !shellStarted) {
             viewModel.startShell(
                 connectionId = connection.id,
                 onOutput = { output ->
+                    PortPilotLog.d("TerminalUI", "RX $output.length chars: ${output.replace("\n", "\\n").take(120)}")
                     for (ch in output) {
                         parser.feed(ch, model)
                     }
                     model.updateScreen()
                 },
                 onStarted = { started ->
+                    PortPilotLog.d("TerminalUI", "Shell started=$started for ${connection?.id}")
                     shellStarted = started
                     if (!started) {
                         model.clearScreen()
@@ -84,6 +88,7 @@ fun TerminalScreen(
 
     fun sendInput(text: String) {
         if (!isConnected || connection == null) return
+        PortPilotLog.d("TerminalUI", "TX: ${text.replace("\n", "\\n").take(120)}")
         viewModel.sendShellInput(connection.id, text)
         for (ch in text) {
             parser.feed(ch, model)
