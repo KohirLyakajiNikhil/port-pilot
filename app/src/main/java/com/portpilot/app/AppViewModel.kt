@@ -22,6 +22,8 @@ import com.portpilot.app.data.TransferItem
 import com.portpilot.app.data.TransferStatus
 import com.portpilot.app.data.MultiServerExecution
 import com.portpilot.app.data.MultiServerResult
+import com.portpilot.app.data.DockerContainer
+import com.portpilot.app.data.DockerImage
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
 import kotlinx.coroutines.Job
@@ -667,6 +669,74 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else e
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ Docker / Kubernetes
+
+    private val _dockerContainers = MutableStateFlow<List<DockerContainer>>(emptyList())
+    val dockerContainers: StateFlow<List<DockerContainer>> = _dockerContainers.asStateFlow()
+
+    private val _dockerImages = MutableStateFlow<List<DockerImage>>(emptyList())
+    val dockerImages: StateFlow<List<DockerImage>> = _dockerImages.asStateFlow()
+
+    fun refreshDockerContainers(connectionId: String) {
+        val conn = _connections.value.firstOrNull { it.id == connectionId } ?: return
+        viewModelScope.launch {
+            connectionManager.executeCommand(conn.id, "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}'") { output ->
+                val containers = output.lines().filter { it.isNotBlank() }.map { line ->
+                    val parts = line.split("|")
+                    if (parts.size >= 4) {
+                        DockerContainer(
+                            id = parts[0],
+                            name = parts[1],
+                            image = parts[2],
+                            status = parts[3],
+                            state = parts[3],
+                            ports = emptyList(),
+                            createdAt = 0
+                        )
+                    } else null
+                }.filterNotNull()
+                _dockerContainers.value = containers
+            }
+        }
+    }
+
+    fun refreshDockerImages(connectionId: String) {
+        val conn = _connections.value.firstOrNull { it.id == connectionId } ?: return
+        viewModelScope.launch {
+            connectionManager.executeCommand(conn.id, "docker images --format '{{.ID}}|{{.Repository}}|{{.Tag}}|{{.Size}}'") { output ->
+                val images = output.lines().filter { it.isNotBlank() }.map { line ->
+                    val parts = line.split("|")
+                    if (parts.size >= 4) {
+                        DockerImage(
+                            id = parts[0],
+                            repository = parts[1],
+                            tag = parts[2],
+                            size = parseSize(parts[3]),
+                            createdAt = 0
+                        )
+                    } else null
+                }.filterNotNull()
+                _dockerImages.value = images
+            }
+        }
+    }
+
+    fun executeDockerCommand(connectionId: String, command: String) {
+        val conn = _connections.value.firstOrNull { it.id == connectionId } ?: return
+        connectionManager.executeCommand(conn.id, command) { output ->
+            // Command executed, output goes to terminal
+        }
+    }
+
+    private fun parseSize(sizeStr: String): Long {
+        return when {
+            sizeStr.contains("GB") -> sizeStr.replace("GB", "").trim().toDoubleOrNull()?.let { (it * 1024 * 1024 * 1024).toLong() } ?: 0
+            sizeStr.contains("MB") -> sizeStr.replace("MB", "").trim().toDoubleOrNull()?.let { (it * 1024 * 1024).toLong() } ?: 0
+            sizeStr.contains("kB") -> sizeStr.replace("kB", "").trim().toDoubleOrNull()?.let { (it * 1024).toLong() } ?: 0
+            else -> 0L
         }
     }
 

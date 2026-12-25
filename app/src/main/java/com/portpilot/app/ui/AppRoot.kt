@@ -179,6 +179,7 @@ fun AppRoot() {
                 )
 
                 AppScreen.Docker -> DockerScreen(
+                    viewModel = viewModel,
                     modifier = Modifier.padding(padding)
                 )
 
