@@ -6,6 +6,20 @@
 
 ---
 
+## Port Pilot v1.3.6 (build 10) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Terminal did not follow new output** - the terminal list always stayed scrolled to row 0, so once the cursor moved below the visible rows (each 80-column row can wrap on a phone screen), new prompt/output appeared off-screen. The terminal now scrolls to keep the cursor row visible as output arrives.
+
+### Changed
+
+- **Version bump** - `versionCode = 10`, `versionName = "1.3.6"`.
+
+---
+
 ## Port Pilot v1.3.5 (build 9) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

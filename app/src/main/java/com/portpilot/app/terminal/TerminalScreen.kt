@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -283,11 +284,24 @@ private fun TerminalDisplay(
     modifier: Modifier = Modifier
 ) {
     val screen by model.screen.collectAsState()
+    val listState = rememberLazyListState()
+
+    // Keep the cursor row visible as output arrives; otherwise new rows below
+    // the viewport are never seen because the list starts at row 0.
+    LaunchedEffect(screen) {
+        if (screen.isNotEmpty()) {
+            val target = model.cursorRow.coerceIn(0, screen.lastIndex)
+            if (listState.firstVisibleItemIndex != target) {
+                listState.scrollToItem(target)
+            }
+        }
+    }
 
     Box(
         modifier = modifier.background(Color(0xFF000000))
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(4.dp)
         ) {
