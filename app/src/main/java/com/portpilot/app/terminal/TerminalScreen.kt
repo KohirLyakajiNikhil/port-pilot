@@ -13,8 +13,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.portpilot.app.AppViewModel
@@ -318,10 +322,7 @@ private fun TerminalRow(
     fg: Color,
     fontSize: Float
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    val annotated = buildAnnotatedString {
         var i = 0
         while (i < cells.size) {
             val cell = cells[i]
@@ -347,20 +348,29 @@ private fun TerminalRow(
             val displayColor = if (reverse) cellBg ?: fg else cellColor
             val bgColor = if (reverse) cellColor else cellBg
 
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = fontSize.sp
-                ),
+            val style = SpanStyle(
                 color = displayColor,
-                modifier = Modifier
-                    .background(bgColor ?: Color.Transparent)
-                    .wrapContentSize()
+                background = bgColor ?: Color.Transparent,
+                fontWeight = if (cell.bold) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
+                textDecoration = if (cell.underline) TextDecoration.Underline else null,
+                fontFamily = FontFamily.Monospace,
+                fontSize = fontSize.sp
             )
+            // Build each styled run in its own scope (pushStyle without popStyle is OK here)
+            val styledRun = buildAnnotatedString {
+                pushStyle(style)
+                append(text)
+            }
+            append(styledRun)
             i = end
         }
     }
+
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.fillMaxWidth()
+    )
 }
 
 @Composable

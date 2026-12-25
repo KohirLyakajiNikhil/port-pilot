@@ -587,6 +587,7 @@ class SshConnectionManager private constructor(private val context: Context) {
                         if (read < 0) break
                         if (read > 0) {
                             val text = String(buffer, 0, read, StandardCharsets.UTF_8)
+                            PortPilotLog.d("ShellPTY", "Received $read bytes: ${text.replace("\n", "\\n").take(100)}")
                             shellSession.outputCallback?.invoke(text)
                         }
                     }
