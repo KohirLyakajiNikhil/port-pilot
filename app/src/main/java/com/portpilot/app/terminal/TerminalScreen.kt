@@ -10,7 +10,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -24,7 +23,6 @@ import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TerminalScreen(
     connection: Connection?,
@@ -32,40 +30,10 @@ fun TerminalScreen(
     viewModel: AppViewModel,
     modifier: Modifier = Modifier
 ) {
-    val model = remember { TerminalModel(40, 80) }
-    val parser = remember { AnsiParser() }
+    val terminalHistory by viewModel.terminalHistory.collectAsState()
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    val shellOutput by viewModel.shellOutput.collectAsState()
-    val screen by model.screen.collectAsState()
-
     var commandText by remember { mutableStateOf("") }
-    var isShellOpen by remember { mutableStateOf(false) }
-    var shellStarted by remember { mutableStateOf(false) }
-
-    val connId = connection?.id ?: ""
-
-    // Process incoming shell output through ANSI parser.
-    // Keyed on shellOutput so it only recomposes when new data arrives.
-    LaunchedEffect(shellOutput) {
-        val output = shellOutput
-        if (output != null && output.isNotEmpty()) {
-            output.forEach { ch ->
-                parser.feed(ch, model)
-            }
-        }
-    }
-
-    // Start shell once when connection becomes available.
-    LaunchedEffect(connId, isConnected) {
-        if (isConnected && connection != null && !shellStarted) {
-            viewModel.startShell(connId) { output ->
-                viewModel.appendShellOutput(output)
-            }
-            shellStarted = true
-            isShellOpen = true
-        }
-    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -78,15 +46,8 @@ fun TerminalScreen(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.weight(1f))
-            Row {
-                IconButton(onClick = { viewModel.clearTerminal() }) {
-                    Icon(painter = painterResource(R.drawable.ic_delete_sweep), contentDescription = "Clear")
-                }
-                if (isShellOpen) {
-                    IconButton(onClick = { viewModel.closeShell(connId); isShellOpen = false; shellStarted = false }) {
-                        Icon(painter = painterResource(R.drawable.ic_link_off), contentDescription = "Disconnect shell")
-                    }
-                }
+            IconButton(onClick = { viewModel.clearTerminal() }) {
+                Icon(painter = painterResource(R.drawable.ic_delete_sweep), contentDescription = "Clear")
             }
         }
         Divider()
@@ -98,26 +59,18 @@ fun TerminalScreen(
                 .padding(8.dp)
         ) {
             items(
-                items = screen,
-                key = { row -> row.hashCode() }
-            ) { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    row.forEachIndexed { index, cell ->
-                        Text(
-                            text = cell.char.toString(),
-                            style = TextStyle(
-                                color = cell.foreground ?: Color(0xFF000000),
-                                fontWeight = if (cell.bold) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 14.sp,
-                                letterSpacing = 0.2.sp
-                            )
-                        )
-                    }
-                }
+                items = terminalHistory,
+                key = { it.hashCode() }
+            ) { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
@@ -138,8 +91,8 @@ fun TerminalScreen(
                 onValueChange = { commandText = it },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = {
-                    if (commandText.isNotEmpty() && viewModel.isShellOpen(connId)) {
-                        viewModel.sendShellInput(connId, commandText + "\n")
+                    if (commandText.isNotEmpty() && isConnected) {
+                        viewModel.executeCommand(commandText)
                         commandText = ""
                         keyboardController?.hide()
                     }
@@ -152,66 +105,8 @@ fun TerminalScreen(
                     focusedTextColor = Color(0xFFFFFFFF),
                     unfocusedTextColor = Color(0xFFFFFFFF)
                 ),
-                enabled = viewModel.isShellOpen(connId)
+                enabled = isConnected
             )
-        }
-
-        // Shortcut toolbar
-        if (viewModel.isShellOpen(connId)) {
-            ShortcutToolbar(
-                onSendKey = { key ->
-                    viewModel.sendShellInput(connId, key)
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun ShortcutToolbar(onSendKey: (String) -> Unit) {
-    val keys = listOf(
-        "CTRL" to "\u0003",
-        "ALT" to "\u001B",
-        "ESC" to "\u001B",
-        "TAB" to "\t",
-        "UP" to "\u001B[A",
-        "DOWN" to "\u001B[B",
-        "LEFT" to "\u001B[D",
-        "RIGHT" to "\u001B[C",
-        "CLEAR" to "clear\n"
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Text(
-            text = "Shortcuts",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            keys.forEach { (label, key) ->
-                Button(
-                    onClick = { onSendKey(key) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    )
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
         }
     }
 }

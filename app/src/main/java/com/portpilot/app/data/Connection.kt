@@ -189,6 +189,120 @@ data class Alert(
     enum class AlertMetric { CPU, RAM, DISK, SWAP }
 }
 
+// ------------------------------------------------------------------ Multi-Server Execution
+
+data class MultiServerExecution(
+    val id: String,
+    val name: String,
+    val command: String,
+    val serverIds: List<String>,
+    val results: List<MultiServerResult> = emptyList(),
+    val status: MultiServerStatus = MultiServerStatus.PENDING,
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long = 0
+) {
+    enum class MultiServerStatus { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED }
+}
+
+data class MultiServerResult(
+    val serverId: String,
+    val serverName: String,
+    val command: String,
+    val output: String,
+    val exitCode: Int,
+    val success: Boolean,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+// ------------------------------------------------------------------ Biometric / Session Lock
+
+data class SessionLockConfig(
+    val enabled: Boolean = false,
+    val biometricEnabled: Boolean = false,
+    val autoLockSeconds: Int = 300,
+    val requirePinFallback: Boolean = true,
+    val lastLockedAt: Long = 0,
+    val pinHash: String? = null
+)
+
+// ------------------------------------------------------------------ Secure Backup
+
+data class BackupConfiguration(
+    val autoBackupEnabled: Boolean = false,
+    val backupIntervalHours: Int = 24,
+    val lastBackupAt: Long = 0,
+    val backupLocation: String? = null,
+    val encryptionEnabled: Boolean = true,
+    val encryptionPassword: String? = null
+)
+
+data class BackupRecord(
+    val id: String,
+    val timestamp: Long,
+    val filePath: String,
+    val fileSize: Long,
+    val encrypted: Boolean,
+    val checksum: String
+)
+
+// ------------------------------------------------------------------ Docker / Kubernetes
+
+data class DockerContainer(
+    val id: String,
+    val name: String,
+    val image: String,
+    val status: String,
+    val state: String,
+    val ports: List<String> = emptyList(),
+    val createdAt: Long = 0
+)
+
+data class DockerImage(
+    val id: String,
+    val repository: String,
+    val tag: String,
+    val size: Long,
+    val createdAt: Long = 0
+)
+
+data class KubernetesPod(
+    val name: String,
+    val namespace: String,
+    val status: String,
+    val ready: Int,
+    val total: Int,
+    val restarts: Int,
+    val age: String
+)
+
+data class KubernetesDeployment(
+    val name: String,
+    val namespace: String,
+    val replicas: Int,
+    val available: Int,
+    val unavailable: Int,
+    val age: String
+)
+
+// ------------------------------------------------------------------ Alert Notification
+
+data class NotificationConfig(
+    val enabled: Boolean = false,
+    val emailEnabled: Boolean = false,
+    val emailAddress: String? = null,
+    val pushEnabled: Boolean = false,
+    val slackEnabled: Boolean = false,
+    val slackWebhookUrl: String? = null
+)
+
+data class Notification(
+    val id: String,
+    val title: String,
+    val message: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val read: Boolean = false
+)
+
 // ------------------------------------------------------------------ AI Configuration
 
 enum class AiProviderType {
