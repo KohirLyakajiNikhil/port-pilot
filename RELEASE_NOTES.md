@@ -6,6 +6,21 @@
 
 ---
 
+## Port Pilot v1.3.7 (build 11) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Terminal input was sent but never reached the remote shell** - shell writes now run on a dedicated single-thread writer dispatcher instead of the main thread, and write failures are logged instead of being silently swallowed by `runCatching`.
+- Added diagnostics for shell send/close/reader end so missing-session or closed-session sends are visible in logcat.
+
+### Changed
+
+- **Version bump** - `versionCode = 11`, `versionName = "1.3.7"`.
+
+---
+
 ## Port Pilot v1.3.6 (build 10) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

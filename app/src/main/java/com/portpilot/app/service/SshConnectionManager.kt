@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -511,26 +512,39 @@ class SshConnectionManager private constructor(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val shellSessions = ConcurrentHashMap<String, ShellSession>()
+    private val shellWriter = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "portpilot-shell-writer").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
 
     inner class ShellSession(
         val session: Session,
         val io: Channel,
         var outputCallback: ((String) -> Unit)? = null
     ) {
+        @Volatile
         var isClosed = false
             private set
 
         fun close() {
+            if (isClosed) return
             isClosed = true
+            PortPilotLog.i("ShellPTY", "Closing shell session")
             runCatching { io.close() }
             runCatching { session.close() }
         }
 
         fun send(text: String) {
-            if (isClosed) return
-            runCatching {
-                io.getOutputStream().write(text.toByteArray(StandardCharsets.UTF_8))
-                io.getOutputStream().flush()
+            if (isClosed) {
+                PortPilotLog.w("ShellPTY", "send ignored: session closed")
+                return
+            }
+            try {
+                val out = io.getOutputStream()
+                out.write(text.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+                PortPilotLog.i("ShellPTY", "wrote ${text.length} chars")
+            } catch (t: Throwable) {
+                PortPilotLog.e("ShellPTY", "write failed: ${t.javaClass.simpleName}: ${t.message}", t)
             }
         }
     }
@@ -583,8 +597,16 @@ class SshConnectionManager private constructor(private val context: Context) {
                     val buffer = ByteArray(8192)
                     val input = io.getInputStream()
                     while (!shellSession.isClosed) {
-                        val read = runCatching { input.read(buffer) }.getOrNull() ?: -1
-                        if (read < 0) break
+                        val read = try {
+                            input.read(buffer)
+                        } catch (t: Throwable) {
+                            PortPilotLog.e("ShellPTY", "read failed: ${t.javaClass.simpleName}: ${t.message}", t)
+                            -1
+                        }
+                        if (read < 0) {
+                            PortPilotLog.i("ShellPTY", "Reader reached EOF/error")
+                            break
+                        }
                         if (read > 0) {
                             val text = String(buffer, 0, read, StandardCharsets.UTF_8)
                             PortPilotLog.i("ShellPTY", "RX $read bytes: ${text.replace("\n", "\\n").take(120)}")
@@ -603,11 +625,14 @@ class SshConnectionManager private constructor(private val context: Context) {
     }
 
     fun sendShellInput(connectionId: String, text: String) {
-        PortPilotLog.i("ShellPTY", "TX: ${text.replace("\n", "\\n").take(120)}")
-        shellSessions[connectionId]?.send(text)
+        val shell = shellSessions[connectionId]
+        PortPilotLog.i("ShellPTY", "TX ${text.length} chars (session=${shell != null}, closed=${shell?.isClosed})")
+        if (shell == null) return
+        scope.launch(shellWriter) { shell.send(text) }
     }
 
     fun closeShell(connectionId: String) {
+        PortPilotLog.i("ShellPTY", "closeShell called")
         shellSessions.remove(connectionId)?.close()
     }
 
