@@ -6,6 +6,21 @@
 
 ---
 
+## Port Pilot v1.3.8 (build 12) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Terminal scrolled the cursor row to the top, hiding command output above it** - auto-scroll now keeps the cursor row at the bottom of the viewport so the echo, command output, and new prompt remain visible.
+- **Cramped terminal while typing** - the shortcut key toolbar is hidden while the on-screen keyboard is open, giving the terminal more rows.
+
+### Changed
+
+- **Version bump** - `versionCode = 12`, `versionName = "1.3.8"`.
+
+---
+
 ## Port Pilot v1.3.7 (build 11) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

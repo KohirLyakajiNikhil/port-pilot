@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
@@ -30,7 +31,7 @@ import com.portpilot.app.util.PortPilotLog
 const val TERMINAL_ROWS = 24
 const val TERMINAL_COLS = 80
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TerminalScreen(
     connection: Connection?,
@@ -41,6 +42,8 @@ fun TerminalScreen(
     val model = remember { TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS) }
     val parser = remember { AnsiParser() }
     val settings by viewModel.settings.collectAsState()
+    val density = LocalDensity.current
+    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
 
     fun fontSizeFor(setting: String): Float = when (setting) {
         "Small" -> 12f
@@ -173,7 +176,7 @@ fun TerminalScreen(
             )
         }
 
-        if (showToolbar) {
+        if (showToolbar && !keyboardVisible) {
             ShortcutToolbar(
                 onKey = { key -> sendKey(key) },
                 onCtrlC = { sendInput("\u0003") },
@@ -285,12 +288,13 @@ private fun TerminalDisplay(
 ) {
     val screen by model.screen.collectAsState()
     val listState = rememberLazyListState()
+    val visibleRows = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
 
-    // Keep the cursor row visible as output arrives; otherwise new rows below
-    // the viewport are never seen because the list starts at row 0.
-    LaunchedEffect(screen) {
+    // Keep the cursor row visible at the bottom of the viewport as output
+    // arrives, instead of pinning it to the top and hiding earlier output.
+    LaunchedEffect(screen, visibleRows) {
         if (screen.isNotEmpty()) {
-            val target = model.cursorRow.coerceIn(0, screen.lastIndex)
+            val target = (model.cursorRow - visibleRows + 1).coerceIn(0, screen.lastIndex)
             if (listState.firstVisibleItemIndex != target) {
                 listState.scrollToItem(target)
             }
