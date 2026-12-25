@@ -37,94 +37,37 @@ fun SettingsScreen(
 
         // ===== Appearance =====
         SettingsSection(title = "Appearance") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Theme",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.width(80.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedTextField(
-                    value = "System",
-                    onValueChange = { },
-                    label = { Text("Theme") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            SettingDropdown(
+                label = "Theme",
+                value = "System",
+                items = listOf("System", "Light", "Dark"),
+                onSelect = { }
+            )
             Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Font size",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.width(80.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedTextField(
-                    value = "Medium",
-                    onValueChange = { },
-                    label = { Text("Terminal font size") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            SettingDropdown(
+                label = "Terminal font size",
+                value = "Medium",
+                items = listOf("Small", "Medium", "Large"),
+                onSelect = { }
+            )
         }
 
         Spacer(modifier = Modifier.height(24.dp))
 
         // ===== Connection defaults =====
         SettingsSection(title = "Connection Defaults") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Connect timeout",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.width(120.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedTextField(
-                    value = "15s",
-                    onValueChange = { },
-                    label = { Text("Seconds") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            SettingTextField(
+                label = "Connect timeout (seconds)",
+                value = "15",
+                onValueChange = { }
+            )
             Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Keep-alive interval",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.width(120.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedTextField(
-                    value = "30s",
-                    onValueChange = { },
-                    label = { Text("Seconds (0 = disabled)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            SettingTextField(
+                label = "Keep-alive interval (seconds)",
+                value = "30",
+                onValueChange = { }
+            )
             Spacer(modifier = Modifier.height(16.dp))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -132,13 +75,13 @@ fun SettingsScreen(
                 Text(
                     text = "Auto-reconnect",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.width(120.dp)
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.weight(1f))
+                var autoReconnect by remember { mutableStateOf(false) }
                 Switch(
-                    checked = false,
-                    onCheckedChange = { },
+                    checked = autoReconnect,
+                    onCheckedChange = { autoReconnect = it },
                     colors = SwitchDefaults.colors(
                         uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                         checkedTrackColor = MaterialTheme.colorScheme.primary
@@ -151,46 +94,19 @@ fun SettingsScreen(
 
         // ===== SSH =====
         SettingsSection(title = "SSH") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Host key checking",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.width(120.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedTextField(
-                    value = "Ask on first connect",
-                    onValueChange = { },
-                    label = { Text("Policy") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            SettingDropdown(
+                label = "Host key checking",
+                value = "Ask on first connect",
+                items = listOf("Ask on first connect", "Always accept", "Always reject"),
+                onSelect = { }
+            )
             Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Default terminal type",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.width(120.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedTextField(
-                    value = "xterm-256color",
-                    onValueChange = { },
-                    label = { Text("TERM") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            SettingDropdown(
+                label = "Default terminal type (TERM)",
+                value = "xterm-256color",
+                items = listOf("xterm-256color", "xterm", "vt100", "ansi"),
+                onSelect = { }
+            )
         }
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -304,6 +220,119 @@ private fun SettingsRow(
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
             modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingDropdown(
+    label: String,
+    value: String,
+    items: List<String>,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(value) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = selected,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Icon(
+                    painter = painterResource(
+                        if (expanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
+                    ),
+                    contentDescription = "Toggle dropdown",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
+            ) {
+                for (item in items) {
+                    val isSelected = item == selected
+                    Surface(
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Unspecified,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selected = item
+                                expanded = false
+                                onSelect(item)
+                            },
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = item,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_check_circle),
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

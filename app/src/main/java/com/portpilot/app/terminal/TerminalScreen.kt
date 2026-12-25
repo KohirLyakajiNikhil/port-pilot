@@ -48,6 +48,7 @@ fun TerminalScreen(
     val connId = connection?.id ?: ""
 
     // Process incoming shell output through the ANSI parser.
+    // Only process when shellOutput changes to avoid recomposition loops.
     LaunchedEffect(shellOutput) {
         val output = shellOutput
         if (output != null && output.isNotEmpty()) {
