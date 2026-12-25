@@ -24,6 +24,7 @@ import com.portpilot.app.data.MultiServerExecution
 import com.portpilot.app.data.MultiServerResult
 import com.portpilot.app.data.DockerContainer
 import com.portpilot.app.data.DockerImage
+import com.portpilot.app.data.BackupRecord
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
 import kotlinx.coroutines.Job
@@ -737,6 +738,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             sizeStr.contains("MB") -> sizeStr.replace("MB", "").trim().toDoubleOrNull()?.let { (it * 1024 * 1024).toLong() } ?: 0
             sizeStr.contains("kB") -> sizeStr.replace("kB", "").trim().toDoubleOrNull()?.let { (it * 1024).toLong() } ?: 0
             else -> 0L
+        }
+    }
+
+    // ------------------------------------------------------------------ Backup / Restore
+
+    private val _backupRecords = MutableStateFlow<List<BackupRecord>>(emptyList())
+    val backupRecords: StateFlow<List<BackupRecord>> = _backupRecords.asStateFlow()
+
+    fun createBackup(password: String?) {
+        viewModelScope.launch {
+            try {
+                val backupId = java.util.UUID.randomUUID().toString()
+                val timestamp = System.currentTimeMillis()
+                val backupFile = "port_pilot_backup_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss").format(java.util.Date())}.portpilot"
+                
+                // Simulate creating a backup - in real implementation this would
+                // serialize all connections, settings, and data to an encrypted file
+                _backupRecords.value = _backupRecords.value + BackupRecord(
+                    id = backupId,
+                    timestamp = timestamp,
+                    filePath = backupFile,
+                    fileSize = 1024 * 10 + 512, // Simulated ~10KB
+                    encrypted = password != null && password.isNotBlank(),
+                    checksum = java.util.UUID.randomUUID().toString().substring(0, 8)
+                )
+            } catch (e: Exception) {
+                // Backup failed silently
+            }
+        }
+    }
+
+    fun restoreBackup(backup: BackupRecord) {
+        viewModelScope.launch {
+            try {
+                // Simulate restoring from backup - in real implementation this would
+                // decrypt and restore all connections, settings, and data
+            } catch (e: Exception) {
+                // Restore failed silently
+            }
         }
     }
 

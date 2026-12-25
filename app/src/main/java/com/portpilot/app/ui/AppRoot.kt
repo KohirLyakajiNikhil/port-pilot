@@ -184,10 +184,12 @@ fun AppRoot() {
                 )
 
                 AppScreen.Lock -> LockScreen(
+                    viewModel = viewModel,
                     modifier = Modifier.padding(padding)
                 )
 
                 AppScreen.Backup -> BackupScreen(
+                    viewModel = viewModel,
                     modifier = Modifier.padding(padding)
                 )
             }
