@@ -124,6 +124,22 @@ data class Tunnel(
     enum class TunnelType { LOCAL, REMOTE, DYNAMIC }
 }
 
+enum class TransferStatus { QUEUED, ACTIVE, COMPLETED, FAILED, CANCELLED }
+
+enum class TransferDirection { UPLOAD, DOWNLOAD }
+
+data class TransferItem(
+    val id: String,
+    val fileName: String,
+    val remotePath: String,
+    val localPath: String,
+    val direction: TransferDirection,
+    val status: TransferStatus,
+    val progress: Int, // 0-100
+    val speedBps: Long = 0,
+    val startedAt: Long = System.currentTimeMillis()
+)
+
 data class Snippet(
     val id: String,
     val name: String,

@@ -32,6 +32,35 @@ data class TerminalCell(
     }
 }
 
+/**
+ * Represents a selection range in the terminal buffer.
+ */
+data class Selection(
+    val startRow: Int,
+    val startCol: Int,
+    val endRow: Int,
+    val endCol: Int
+) {
+    fun isEmpty() = startRow == endRow && startCol == endCol
+    fun contains(row: Int, col: Int): Boolean {
+        if (startRow < endRow || (startRow == endRow && startCol <= endCol)) {
+            return (row > startRow || (row == startRow && col >= startCol)) &&
+                   (row < endRow || (row == endRow && col <= endCol))
+        } else {
+            return (row < startRow || (row == startRow && col <= startCol)) &&
+                   (row > endRow || (row == endRow && col >= endCol))
+        }
+    }
+}
+
+/**
+ * A line in the scrollback buffer.
+ */
+data class ScrollbackLine(
+    val cells: List<TerminalCell>,
+    val wrapped: Boolean = false
+)
+
 class TerminalModel(val rows: Int, val cols: Int) {
     val cells = Array(rows) { Array(cols) { TerminalCell() } }
     var cursorRow: Int = 0
@@ -45,8 +74,25 @@ class TerminalModel(val rows: Int, val cols: Int) {
     private val altScreen = Array(rows) { Array(cols) { TerminalCell() } }
     var currentAttrs = AnsiColor()
 
+    // Scrollback buffer — stores lines that scroll off the visible area.
+    private val scrollback = mutableListOf<ScrollbackLine>()
+    var maxScrollback: Int = 5000
+
+    // Text selection
+    var selectionStart: Int = -1  // linear index: row * cols + col
+    var selectionEnd: Int = -1
+    var isSelecting: Boolean = false
+
+    // Search
+    var searchQueryText: String = ""
+    var searchMatches: MutableList<Int> = mutableListOf()  // linear indices
+    var searchCurrentIndex: Int = -1
+
     private val _screen = MutableStateFlow<List<List<TerminalCell>>>(cells.map { it.toList() }.toList())
     val screen: StateFlow<List<List<TerminalCell>>> = _screen.asStateFlow()
+
+    private val _selection = MutableStateFlow<Selection?>(null)
+    val selection: StateFlow<Selection?> = _selection.asStateFlow()
 
     fun updateScreen() {
         _screen.value = cells.map { it.toList() }.toList()
@@ -60,6 +106,7 @@ class TerminalModel(val rows: Int, val cols: Int) {
         }
         cursorRow = 0
         cursorCol = 0
+        clearSelection()
         updateScreen()
     }
 
@@ -110,7 +157,7 @@ class TerminalModel(val rows: Int, val cols: Int) {
     }
 
     fun moveCursorDown(n: Int) {
-        cursorRow = (cursorRow + n).coerceAtLeast(rows - 1)
+        cursorRow = (cursorRow + n).coerceAtMost(rows - 1)
     }
 
     fun moveCursorForward(n: Int) {
@@ -132,12 +179,39 @@ class TerminalModel(val rows: Int, val cols: Int) {
     }
 
     fun scrollUp() {
+        // Push the top scroll-region line into scrollback before it disappears.
+        val line = cells[scrollRegionTop].map { it.copy() }.toList()
+        scrollback.add(ScrollbackLine(line))
+        if (scrollback.size > maxScrollback) {
+            scrollback.removeAt(0)
+        }
+
         for (i in scrollRegionTop until scrollRegionBottom) {
             cells[i] = cells[i + 1].copyOf()
         }
         val lastRow = cells[scrollRegionBottom]
         for (cell in lastRow) {
             cell.clear()
+        }
+        updateScreen()
+    }
+
+    fun scrollDown() {
+        if (scrollback.isEmpty()) return
+        // Pull the last scrollback line back into the bottom of the scroll region.
+        val line = scrollback.removeAt(scrollback.size - 1)
+        for (i in scrollRegionBottom downTo scrollRegionTop + 1) {
+            cells[i] = cells[i - 1].copyOf()
+        }
+        for (i in cells.indices) {
+            cells[scrollRegionTop][i] = TerminalCell(
+                char = line.cells.getOrNull(i)?.char ?: ' ',
+                foreground = line.cells.getOrNull(i)?.foreground,
+                background = line.cells.getOrNull(i)?.background,
+                bold = line.cells.getOrNull(i)?.bold ?: false,
+                underline = line.cells.getOrNull(i)?.underline ?: false,
+                reverse = line.cells.getOrNull(i)?.reverse ?: false
+            )
         }
         updateScreen()
     }
@@ -177,17 +251,17 @@ class TerminalModel(val rows: Int, val cols: Int) {
     fun enableAlternateScreen(enable: Boolean) {
         alternateScreen = enable
         if (enable) {
-            val temp = cells.map { row -> row.map { cell -> TerminalCell(cell.char, cell.foreground, cell.background, cell.bold, cell.underline, cell.reverse) }.toTypedArray() }.toTypedArray()
+            val temp = cells.map { row -> row.map { cell -> cell.copy() }.toTypedArray() }.toTypedArray()
             for (i in cells.indices) {
-                cells[i] = altScreen[i].map { cell -> TerminalCell(cell.char, cell.foreground, cell.background, cell.bold, cell.underline, cell.reverse) }.toTypedArray()
+                cells[i] = altScreen[i].map { cell -> cell.copy() }.toTypedArray()
             }
             for (i in altScreen.indices) {
                 altScreen[i] = temp[i]
             }
         } else {
-            val temp = cells.map { row -> row.map { cell -> TerminalCell(cell.char, cell.foreground, cell.background, cell.bold, cell.underline, cell.reverse) }.toTypedArray() }.toTypedArray()
+            val temp = cells.map { row -> row.map { cell -> cell.copy() }.toTypedArray() }.toTypedArray()
             for (i in cells.indices) {
-                cells[i] = altScreen[i].map { cell -> TerminalCell(cell.char, cell.foreground, cell.background, cell.bold, cell.underline, cell.reverse) }.toTypedArray()
+                cells[i] = altScreen[i].map { cell -> cell.copy() }.toTypedArray()
             }
             for (i in altScreen.indices) {
                 altScreen[i] = temp[i]
@@ -195,12 +269,121 @@ class TerminalModel(val rows: Int, val cols: Int) {
         }
         cursorRow = 0
         cursorCol = 0
+        clearSelection()
         updateScreen()
     }
 
     fun setAttribute(attr: AnsiColor) {
         currentAttrs = attr
     }
+
+    // ------------------------------------------------------------------ Selection
+
+    fun startSelection(row: Int, col: Int) {
+        selectionStart = row * cols + col
+        selectionEnd = row * cols + col
+        isSelecting = true
+        updateSelectionState()
+    }
+
+    fun updateSelection(row: Int, col: Int) {
+        if (!isSelecting) return
+        selectionEnd = row * cols + col
+        updateSelectionState()
+    }
+
+    fun endSelection() {
+        isSelecting = false
+        updateSelectionState()
+    }
+
+    fun clearSelection() {
+        selectionStart = -1
+        selectionEnd = -1
+        isSelecting = false
+        _selection.value = null
+    }
+
+    private fun updateSelectionState() {
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        _selection.value = Selection(
+            startRow = start / cols,
+            startCol = start % cols,
+            endRow = end / cols,
+            endCol = end % cols
+        )
+    }
+
+    fun getSelectedText(): String {
+        if (selectionStart < 0 || selectionEnd < 0 || selectionStart == selectionEnd) return ""
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        val sb = StringBuilder()
+        var current = start
+        while (current <= end) {
+            val row = current / cols
+            val col = current % cols
+            if (row >= rows) break
+            val cell = cells[row][col]
+            sb.append(cell.char)
+            if (col == cols - 1) sb.append('\n')
+            current++
+        }
+        return sb.toString()
+    }
+
+    fun isSelected(row: Int, col: Int): Boolean {
+        if (selectionStart < 0 || selectionEnd < 0) return false
+        val idx = row * cols + col
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        return idx >= start && idx <= end
+    }
+
+    // ------------------------------------------------------------------ Search
+
+    fun setSearchQuery(query: String) {
+        searchQueryText = query
+        searchMatches.clear()
+        searchCurrentIndex = -1
+        if (query.isNotBlank()) {
+            val q = query.lowercase()
+            for (r in cells.indices) {
+                for (c in cells[r].indices) {
+                    val cell = cells[r][c]
+                    if (cell.char.toString().lowercase().contains(q)) {
+                        searchMatches.add(r * cols + c)
+                    }
+                }
+            }
+            if (searchMatches.isNotEmpty()) {
+                searchCurrentIndex = 0
+            }
+        }
+    }
+
+    fun searchNext() {
+        if (searchMatches.isEmpty()) return
+        searchCurrentIndex = (searchCurrentIndex + 1) % searchMatches.size
+    }
+
+    fun searchPrevious() {
+        if (searchMatches.isEmpty()) return
+        searchCurrentIndex = (searchCurrentIndex - 1 + searchMatches.size) % searchMatches.size
+    }
+
+    fun getSearchMatchAt(index: Int): Int? {
+        return searchMatches.getOrNull(index)
+    }
+
+    fun clearSearch() {
+        searchQueryText = ""
+        searchMatches.clear()
+        searchCurrentIndex = -1
+    }
+
+    // ------------------------------------------------------------------ Accessors
 
     fun getVisibleRows(): List<List<TerminalCell>> {
         return cells.map { row ->
@@ -216,6 +399,8 @@ class TerminalModel(val rows: Int, val cols: Int) {
             }
         }
     }
+
+    fun getScrollbackLines(): List<ScrollbackLine> = scrollback.toList()
 }
 
 private fun Array<TerminalCell>.copyOf(): Array<TerminalCell> {
@@ -398,7 +583,9 @@ class AnsiParser {
 
     private fun handleSGR(params: List<Int>, model: TerminalModel) {
         val effectiveParams = if (params.isEmpty()) listOf(0) else params
-        for (p in effectiveParams) {
+        var i = 0
+        while (i < effectiveParams.size) {
+            val p = effectiveParams[i]
             when (p) {
                 0 -> model.setAttribute(AnsiColor())
                 1 -> model.setAttribute(model.currentAttrs.copy(bold = true))
@@ -409,6 +596,36 @@ class AnsiParser {
                 24 -> model.setAttribute(model.currentAttrs.copy(underline = false))
                 25 -> model.setAttribute(model.currentAttrs.copy(blink = false))
                 27 -> model.setAttribute(model.currentAttrs.copy(reverse = false))
+                // 256-color foreground: 38 5 <n>
+                38 -> {
+                    if (i + 2 < effectiveParams.size && effectiveParams[i + 1] == 5) {
+                        val n = effectiveParams[i + 2]
+                        model.setAttribute(model.currentAttrs.copy(foreground = colorFrom256(n)))
+                        i += 2
+                    } else if (i + 4 < effectiveParams.size && effectiveParams[i + 1] == 2) {
+                        val r = effectiveParams[i + 2]
+                        val g = effectiveParams[i + 3]
+                        val b = effectiveParams[i + 4]
+                        model.setAttribute(model.currentAttrs.copy(foreground = Color(r, g, b)))
+                        i += 4
+                    }
+                }
+                // 256-color background: 48 5 <n>
+                48 -> {
+                    if (i + 2 < effectiveParams.size && effectiveParams[i + 1] == 5) {
+                        val n = effectiveParams[i + 2]
+                        model.setAttribute(model.currentAttrs.copy(background = colorFrom256(n)))
+                        i += 2
+                    } else if (i + 4 < effectiveParams.size && effectiveParams[i + 1] == 2) {
+                        val r = effectiveParams[i + 2]
+                        val g = effectiveParams[i + 3]
+                        val b = effectiveParams[i + 4]
+                        model.setAttribute(model.currentAttrs.copy(background = Color(r, g, b)))
+                        i += 4
+                    }
+                }
+                39 -> model.setAttribute(model.currentAttrs.copy(foreground = null))
+                49 -> model.setAttribute(model.currentAttrs.copy(background = null))
                 30 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFF000000)))
                 31 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFF800000)))
                 32 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFF008000)))
@@ -417,16 +634,6 @@ class AnsiParser {
                 35 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFF800080)))
                 36 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFF008080)))
                 37 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFFC0C0C0)))
-                39 -> model.setAttribute(model.currentAttrs.copy(foreground = null))
-                40 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF000000)))
-                41 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF800000)))
-                42 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF008000)))
-                43 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF808000)))
-                44 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF000080)))
-                45 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF800080)))
-                46 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF008080)))
-                47 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFFC0C0C0)))
-                49 -> model.setAttribute(model.currentAttrs.copy(background = null))
                 90 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFF808080)))
                 91 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFFFF0000)))
                 92 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFF00FF00)))
@@ -435,6 +642,14 @@ class AnsiParser {
                 95 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFFFF00FF)))
                 96 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFF00FFFF)))
                 97 -> model.setAttribute(model.currentAttrs.copy(foreground = Color(0xFFFFFFFF)))
+                40 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF000000)))
+                41 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF800000)))
+                42 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF008000)))
+                43 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF808000)))
+                44 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF000080)))
+                45 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF800080)))
+                46 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF008080)))
+                47 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFFC0C0C0)))
                 100 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF808080)))
                 101 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFFFF0000)))
                 102 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF00FF00)))
@@ -444,6 +659,35 @@ class AnsiParser {
                 106 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFF00FFFF)))
                 107 -> model.setAttribute(model.currentAttrs.copy(background = Color(0xFFFFFFFF)))
                 else -> { /* Unknown SGR, ignore */ }
+            }
+            i++
+        }
+    }
+
+    private fun colorFrom256(index: Int): Color {
+        return when {
+            index < 16 -> {
+                val basic = intArrayOf(
+                    -16777216, -134217728, -16711936, -8388608,
+                    -16776961, -8388352, -16711680, -3355444,
+                    -8388608, -65536, -256, -65536,
+                    -16711936, -65281, -256, -1
+                )
+                Color(basic[index])
+            }
+            index < 232 -> {
+                // 6x6x6 color cube
+                val n = index - 16
+                val r = (n / 36) * 40 + 55
+                val g = ((n % 36) / 6) * 40 + 55
+                val b = (n % 6) * 40 + 55
+                Color(r / 255f, g / 255f, b / 255f)
+            }
+            else -> {
+                // Grayscale ramp
+                val n = index - 232
+                val v = n * 10 + 8
+                Color(v / 255f, v / 255f, v / 255f)
             }
         }
     }

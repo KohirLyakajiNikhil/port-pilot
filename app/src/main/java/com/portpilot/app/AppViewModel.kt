@@ -18,6 +18,8 @@ import com.portpilot.app.data.SftpUiState
 import com.portpilot.app.data.Snippet
 import com.portpilot.app.data.SnippetExecution
 import com.portpilot.app.data.Tunnel
+import com.portpilot.app.data.TransferItem
+import com.portpilot.app.data.TransferStatus
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshService
 import kotlinx.coroutines.Job
@@ -67,6 +69,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _sftpState = MutableStateFlow(SftpUiState())
     val sftpState: StateFlow<SftpUiState> = _sftpState.asStateFlow()
+
+    private val _transferState = MutableStateFlow<List<TransferItem>>(emptyList())
+    val transferState: StateFlow<List<TransferItem>> = _transferState.asStateFlow()
 
     private val _tunnels = MutableStateFlow<List<Tunnel>>(emptyList())
     val tunnels: StateFlow<List<Tunnel>> = _tunnels.asStateFlow()
@@ -400,6 +405,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         connectionManager.deleteFile(conn.id, path) { ok ->
             if (ok) refreshSftp(_sftpState.value.path)
             callback(ok)
+        }
+    }
+
+    fun deleteFiles(paths: List<String>, callback: (Boolean) -> Unit) {
+        val conn = _selectedConnection.value ?: return
+        var completed = 0
+        var allOk = true
+        for (path in paths) {
+            connectionManager.deleteFile(conn.id, path) { ok ->
+                completed++
+                if (!ok) allOk = false
+                if (completed == paths.size) {
+                    if (allOk) refreshSftp(_sftpState.value.path)
+                    callback(allOk)
+                }
+            }
+        }
+    }
+
+    fun cancelTransfer(transferId: String) {
+        _transferState.value = _transferState.value.map { t ->
+            if (t.id == transferId) t.copy(status = TransferStatus.CANCELLED) else t
         }
     }
 

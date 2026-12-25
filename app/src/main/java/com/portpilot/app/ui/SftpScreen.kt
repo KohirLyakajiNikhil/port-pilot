@@ -1,5 +1,6 @@
 package com.portpilot.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -18,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.Connection
+import com.portpilot.app.data.SftpFile
+import com.portpilot.app.data.TransferItem
 import java.text.DateFormat
 import java.util.Date
 
@@ -29,15 +33,21 @@ fun SftpScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.sftpState.collectAsState()
+    val transfers by viewModel.transferState.collectAsState()
     var pathDraft by remember { mutableStateOf(state.path) }
+    var selectedFiles by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isTransferDrawerOpen by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<SftpFile?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
 
     // Keep the draft in sync with the ViewModel path.
     LaunchedEffect(state.path) {
         pathDraft = state.path
     }
 
-    // Only auto-refresh when there is a live connection. When disconnected,
-    // we show a clean empty state and never call refreshSftp.
+    // Only auto-refresh when there is a live connection.
     LaunchedEffect(connection?.id, isConnected) {
         if (isConnected && connection != null) {
             viewModel.refreshSftp(state.path)
@@ -46,6 +56,26 @@ fun SftpScreen(
 
     fun submitPath() {
         viewModel.refreshSftp(pathDraft.ifBlank { "/"})
+    }
+
+    fun toggleSelection(file: SftpFile) {
+        selectedFiles = if (selectedFiles.contains(file.path)) {
+            selectedFiles - file.path
+        } else {
+            selectedFiles + file.path
+        }
+    }
+
+    fun selectAll() {
+        selectedFiles = state.files.map { it.path }.toSet()
+    }
+
+    fun clearSelection() {
+        selectedFiles = emptySet()
+    }
+
+    fun getSelected(): List<SftpFile> {
+        return state.files.filter { selectedFiles.contains(it.path) }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -62,7 +92,7 @@ fun SftpScreen(
         }
         HorizontalDivider()
 
-        // --- Not connected: show a clean empty state, never attempt SFTP ---
+        // --- Not connected: show a clean empty state ---
         if (connection == null || !isConnected) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -78,25 +108,58 @@ fun SftpScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
-                value = pathDraft,
-                onValueChange = { pathDraft = it },
-                singleLine = true,
-                label = { Text("Path") },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { submitPath() }),
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            IconButton(onClick = { submitPath() }) {
-                Icon(painter = painterResource(R.drawable.ic_refresh), contentDescription = "Refresh")
-            }
-            IconButton(onClick = {
-                val parent = parentOf(state.path)
-                pathDraft = parent
-                viewModel.refreshSftp(parent)
-            }) {
-                Icon(painter = painterResource(R.drawable.ic_arrow_upward), contentDescription = "Parent directory")
+            if (selectedFiles.isNotEmpty()) {
+                // Selection mode toolbar
+                Text(
+                    text = "${selectedFiles.size} selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(onClick = { selectAll() }) {
+                    Icon(painter = painterResource(R.drawable.ic_check_circle), contentDescription = "Select all")
+                }
+                IconButton(onClick = { clearSelection() }) {
+                    Icon(painter = painterResource(R.drawable.ic_delete_sweep), contentDescription = "Clear selection")
+                }
+                IconButton(onClick = {
+                    val files = getSelected()
+                    viewModel.deleteFiles(files.map { it.path }) { ok ->
+                        if (ok) {
+                            viewModel.refreshSftp(state.path)
+                            clearSelection()
+                        }
+                    }
+                }) {
+                    Icon(painter = painterResource(R.drawable.ic_delete), contentDescription = "Delete selected")
+                }
+            } else {
+                Text(
+                    text = "SFTP File Browser",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = pathDraft,
+                    onValueChange = { pathDraft = it },
+                    singleLine = true,
+                    label = { Text("Path") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submitPath() }),
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                IconButton(onClick = { submitPath() }) {
+                    Icon(painter = painterResource(R.drawable.ic_refresh), contentDescription = "Refresh")
+                }
+                IconButton(onClick = {
+                    val parent = parentOf(state.path)
+                    pathDraft = parent
+                    viewModel.refreshSftp(parent)
+                }) {
+                    Icon(painter = painterResource(R.drawable.ic_arrow_upward), contentDescription = "Parent directory")
+                }
             }
         }
 
@@ -137,6 +200,7 @@ fun SftpScreen(
                             items = state.files,
                             key = { file -> "${file.path}|${file.name}" }
                         ) { file ->
+                            val isSelected = selectedFiles.contains(file.path)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -145,11 +209,28 @@ fun SftpScreen(
                                             val p = file.path.ifBlank { "/"}
                                             pathDraft = p
                                             viewModel.refreshSftp(p)
+                                            clearSelection()
+                                        } else {
+                                            toggleSelection(file)
                                         }
                                     }
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                // Selection checkbox
+                                if (!file.isDirectory) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { toggleSelection(file) },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = MaterialTheme.colorScheme.primary,
+                                            uncheckedColor = MaterialTheme.colorScheme.surface
+                                        )
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.size(24.dp))
+                                }
+
                                 Icon(
                                     painter = painterResource(
                                         if (file.isDirectory) R.drawable.ic_folder else R.drawable.ic_insert_drive_file
@@ -157,6 +238,8 @@ fun SftpScreen(
                                     contentDescription = null,
                                     modifier = Modifier.size(22.dp),
                                     tint = if (file.isDirectory) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else if (isSelected) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -186,11 +269,332 @@ fun SftpScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                if (isSelected) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_check_circle),
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                             HorizontalDivider()
                         }
                     }
                 }
+            }
+        }
+
+        // Bottom action bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .background(MaterialTheme.colorScheme.surface),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectedFiles.isNotEmpty()) {
+                Button(
+                    onClick = {
+                        val files = getSelected()
+                        for (file in files) {
+                            val localPath = "/sdcard/Download/${file.name}"
+                            viewModel.downloadFile(file.path, localPath) { ok ->
+                                if (ok) {
+                                    // File downloaded successfully
+                                }
+                            }
+                        }
+                        clearSelection()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                ) {
+                    Text("Download ${selectedFiles.size}")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { showNewFolderDialog = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                ) {
+                    Text("New Folder")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                IconButton(onClick = {
+                    val files = getSelected()
+                    if (files.size == 1) {
+                        renameTarget = files.first()
+                        renameDraft = renameTarget?.name ?: ""
+                    }
+                }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_edit),
+                        contentDescription = "Rename",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = {
+                    val files = getSelected()
+                    if (files.isNotEmpty()) {
+                        viewModel.deleteFiles(files.map { it.path }) { ok ->
+                            if (ok) {
+                                viewModel.refreshSftp(state.path)
+                                clearSelection()
+                            }
+                        }
+                    }
+                }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_delete),
+                        contentDescription = "Delete selected",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(onClick = { submitPath() }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_refresh),
+                        contentDescription = "Refresh",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value = pathDraft,
+                    onValueChange = { pathDraft = it },
+                    singleLine = true,
+                    label = { Text("Path") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submitPath() }),
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                IconButton(onClick = { submitPath() }) {
+                    Icon(painter = painterResource(R.drawable.ic_refresh), contentDescription = "Refresh")
+                }
+                IconButton(onClick = {
+                    val parent = parentOf(state.path)
+                    pathDraft = parent
+                    viewModel.refreshSftp(parent)
+                }) {
+                    Icon(painter = painterResource(R.drawable.ic_arrow_upward), contentDescription = "Parent directory")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { showNewFolderDialog = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                ) {
+                    Text("New Folder")
+                }
+            }
+        }
+
+        // Dialogs
+        if (showNewFolderDialog) {
+            NewFolderDialog(
+                onDismiss = { showNewFolderDialog = false; newFolderName = "" },
+                onCreate = { name ->
+                    if (name.isNotBlank()) {
+                        val newPath = "${state.path.ifBlank { "/"}}/$name".replace(Regex("//+"), "/")
+                        viewModel.mkdir(newPath) { ok ->
+                            if (ok) {
+                                viewModel.refreshSftp(state.path)
+                                showNewFolderDialog = false
+                                newFolderName = ""
+                            }
+                        }
+                    }
+                },
+                folderName = newFolderName,
+                onFolderNameChange = { newFolderName = it }
+            )
+        }
+
+        if (renameTarget != null) {
+            RenameDialog(
+                file = renameTarget!!,
+                onDismiss = { renameTarget = null; renameDraft = "" },
+                onRename = { newName ->
+                    if (newName.isNotBlank() && newName != renameTarget!!.name) {
+                        val oldPath = renameTarget!!.path
+                        val newPath = parentOf(oldPath) + "/" + newName
+                        viewModel.renameFile(oldPath, newPath) { ok ->
+                            if (ok) {
+                                viewModel.refreshSftp(state.path)
+                                renameTarget = null
+                                renameDraft = ""
+                            }
+                        }
+                    }
+                },
+                newName = renameDraft,
+                onNewNameChange = { renameDraft = it }
+            )
+        }
+
+        // Transfer drawer
+        if (isTransferDrawerOpen) {
+            TransferDrawer(
+                viewModel = viewModel,
+                onDismiss = { isTransferDrawerOpen = false },
+                transfers = transfers
+            )
+        }
+    }
+}
+
+@Composable
+private fun NewFolderDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String) -> Unit,
+    folderName: String,
+    onFolderNameChange: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Folder") },
+        text = {
+            TextField(
+                value = folderName,
+                onValueChange = onFolderNameChange,
+                label = { Text("Folder name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(onClick = { onCreate(folderName) }) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun RenameDialog(
+    file: SftpFile,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+    newName: String,
+    onNewNameChange: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename") },
+        text = {
+            Column {
+                Text(
+                    text = "Current: ${file.name}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                TextField(
+                    value = newName,
+                    onValueChange = onNewNameChange,
+                    label = { Text("New name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onRename(newName) }) {
+                Text("Rename")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun TransferDrawer(
+    viewModel: AppViewModel,
+    onDismiss: () -> Unit,
+    transfers: List<TransferItem>
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x80000000))
+            .clickable(onClick = { onDismiss() })
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(24.dp)
+                .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.large)
+                .width(320.dp)
+                .clickable(onClick = { /* consume click to prevent dismiss */ })
+        ) {
+            Text(
+                text = "Transfers",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            if (transfers.isEmpty()) {
+                Text(
+                    text = "No active transfers",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(transfers) { transfer ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = transfer.fileName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${transfer.direction} · ${transfer.progress}%",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            CircularProgressIndicator(
+                                progress = transfer.progress / 100f,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            IconButton(onClick = { viewModel.cancelTransfer(transfer.id) }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_delete),
+                                    contentDescription = "Cancel",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(onClick = onDismiss) {
+                Text("Close")
             }
         }
     }

@@ -53,7 +53,6 @@ fun SettingsScreen(
                     onValueChange = { },
                     label = { Text("Theme") },
                     singleLine = true,
-                    enabled = false,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -75,7 +74,6 @@ fun SettingsScreen(
                     onValueChange = { },
                     label = { Text("Terminal font size") },
                     singleLine = true,
-                    enabled = false,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -101,7 +99,6 @@ fun SettingsScreen(
                     onValueChange = { },
                     label = { Text("Seconds") },
                     singleLine = true,
-                    enabled = false,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -123,7 +120,6 @@ fun SettingsScreen(
                     onValueChange = { },
                     label = { Text("Seconds (0 = disabled)") },
                     singleLine = true,
-                    enabled = false,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -171,7 +167,6 @@ fun SettingsScreen(
                     onValueChange = { },
                     label = { Text("Policy") },
                     singleLine = true,
-                    enabled = false,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -193,7 +188,6 @@ fun SettingsScreen(
                     onValueChange = { },
                     label = { Text("TERM") },
                     singleLine = true,
-                    enabled = false,
                     modifier = Modifier.weight(1f)
                 )
             }
