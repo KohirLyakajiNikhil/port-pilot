@@ -24,7 +24,7 @@ import com.portpilot.app.data.Connection
 import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.terminal.TerminalScreen
 enum class AppScreen {
-    Connections, Terminal, Stats, SFTP, Tunnels, Settings
+    Connections, Terminal, Stats, SFTP, Tunnels, Settings, Snippets, Docker, Lock, Backup
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -60,6 +60,10 @@ fun AppRoot() {
                     AppScreen.SFTP -> "Files"
                     AppScreen.Tunnels -> "Tunnels"
                     AppScreen.Settings -> "Settings"
+                    AppScreen.Snippets -> "Snippets"
+                    AppScreen.Docker -> "Docker / K8s"
+                    AppScreen.Lock -> "Session Lock"
+                    AppScreen.Backup -> "Backup"
                 },
                 connectedConnection = connectedConn,
                 onConnectionClick = {
@@ -93,7 +97,10 @@ fun AppRoot() {
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ) {
-                    Icon(painter = painterResource(R.drawable.ic_add), contentDescription = "Add connection")
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add),
+                        contentDescription = "Add connection"
+                    )
                 }
             }
         },
@@ -156,6 +163,23 @@ fun AppRoot() {
 
                 AppScreen.Settings -> SettingsScreen(
                     viewModel = viewModel,
+                    modifier = Modifier.padding(padding)
+                )
+
+                AppScreen.Snippets -> SnippetsScreen(
+                    viewModel = viewModel,
+                    modifier = Modifier.padding(padding)
+                )
+
+                AppScreen.Docker -> DockerScreen(
+                    modifier = Modifier.padding(padding)
+                )
+
+                AppScreen.Lock -> LockScreen(
+                    modifier = Modifier.padding(padding)
+                )
+
+                AppScreen.Backup -> BackupScreen(
                     modifier = Modifier.padding(padding)
                 )
             }
@@ -359,6 +383,13 @@ fun PortPilotBottomNav(
             label = { NavLabel("Settings") },
             selected = selectedScreen == AppScreen.Settings,
             onClick = { onScreenClick(AppScreen.Settings) },
+            colors = itemColors
+        )
+        NavigationBarItem(
+            icon = { Icon(painter = painterResource(R.drawable.ic_insert_drive_file), contentDescription = "Snippets") },
+            label = { NavLabel("Snippets") },
+            selected = selectedScreen == AppScreen.Snippets,
+            onClick = { onScreenClick(AppScreen.Snippets) },
             colors = itemColors
         )
     }
