@@ -172,6 +172,24 @@ fun TerminalScreen(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            IconButton(
+                onClick = {
+                    // Paste clipboard content directly to the SSH shell
+                    if (isConnected && connection != null) {
+                        val clip = clipboard.getText()
+                        if (clip != null) {
+                            sendInput(clip.text)
+                        }
+                    }
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_content_paste),
+                    contentDescription = "Paste",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
         }
         HorizontalDivider()
 
