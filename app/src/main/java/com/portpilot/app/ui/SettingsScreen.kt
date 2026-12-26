@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.BuildConfig
@@ -925,50 +926,83 @@ private fun ModernTunnelRow(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(
+            containerColor = if (tunnel.isActive) {
+                MaterialTheme.colorScheme.success.copy(alpha = 0.08f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         shape = RoundedCornerShape(16.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp).fillMaxWidth(),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "localhost:${tunnel.localPort} → ${tunnel.remoteHost}:${tunnel.remotePort}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
+            // Left: local port badge
+            Box(
+                modifier = Modifier
+                    .background(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        RoundedCornerShape(12.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .padding(vertical = 4.dp, horizontal = 8.dp)
-                            .background(
-                                if (tunnel.isActive) {
-                                    MaterialTheme.colorScheme.success.copy(alpha = 0.15f)
-                                } else {
-                                    MaterialTheme.colorScheme.warning.copy(alpha = 0.15f)
-                                },
-                                RoundedCornerShape(8.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (tunnel.isActive) "Active" else "Starting…",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = if (tunnel.isActive) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.warning
-                        )
-                    }
-                }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = "${tunnel.localPort}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1
+                )
             }
-            IconButton(onClick = onRemove) {
+            Spacer(modifier = Modifier.width(12.dp))
+            // Middle: route info
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Local port ${tunnel.localPort}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "→ ${tunnel.remoteHost}:${tunnel.remotePort}",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            // Right: status chip — fixed size, never wraps
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (tunnel.isActive) {
+                    MaterialTheme.colorScheme.success.copy(alpha = 0.18f)
+                } else {
+                    MaterialTheme.colorScheme.warning.copy(alpha = 0.18f)
+                }
+            ) {
+                Text(
+                    text = if (tunnel.isActive) "Active" else "Starting…",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (tunnel.isActive) {
+                        MaterialTheme.colorScheme.success
+                    } else {
+                        MaterialTheme.colorScheme.warning
+                    },
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+            // Delete
+            IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
                 Icon(
                     painter = painterResource(R.drawable.ic_delete),
                     contentDescription = "Remove tunnel",
