@@ -35,12 +35,18 @@ import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.connection.channel.direct.SessionChannel
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.password.PasswordUtils
+import java.io.File
+import java.io.FileWriter
 import java.io.InputStream
+import java.io.PrintWriter
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -70,6 +76,25 @@ class SshConnectionManager private constructor(private val context: Context) {
             }
 
         private const val MAX_COMMAND_OUTPUT_CHARS = 256 * 1024
+    }
+
+    // Debug log file: written to /storage/emulated/0/Documents/portpilot-debug.log
+    private val DEBUG_LOG_PATH = "/storage/emulated/0/Documents/portpilot-debug.log"
+    private val logDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+
+    /**
+     * Appends a debug message to the debug log file in Documents.
+     * Never throws — failures are silently ignored.
+     */
+    private fun debugLog(message: String) {
+        runCatching {
+            val file = File(DEBUG_LOG_PATH)
+            file.parentFile.mkdirs()
+            val timestamp = logDateFormat.format(Date())
+            FileWriter(file, true).use { writer ->
+                writer.append("[$timestamp] $message\n")
+            }
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -963,55 +988,76 @@ class SshConnectionManager private constructor(private val context: Context) {
     // ------------------------------------------------------------------ port forwarding
 
     fun addTunnel(connectionId: String, tunnel: Tunnel, callback: (Boolean) -> Unit) {
+        debugLog("addTunnel called: localPort=${tunnel.localPort} remoteHost=${tunnel.remoteHost} remotePort=${tunnel.remotePort} type=${tunnel.type}")
         val holder = holders[connectionId]
         if (holder == null) {
+            debugLog("addTunnel: holder is null for connectionId=$connectionId")
             callback(false)
             return
         }
         thread(name = "portpilot-tunnel-${tunnel.localPort}", isDaemon = true) {
             val client = holder.client
             if (client == null) {
+                debugLog("addTunnel: client is null")
                 Handler(Looper.getMainLooper()).post { callback(false) }
                 return@thread
             }
             var ok = false
+            var errorMsg: String? = null
             try {
-                when (tunnel.type) {
-                    Tunnel.TunnelType.LOCAL -> {
-                        val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
-                        val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
-                        val forwarder = client.newLocalPortForwarder(params, serverSocket)
+                debugLog("addTunnel: creating ServerSocket on 127.0.0.1:${tunnel.localPort}")
+                val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
+                debugLog("addTunnel: ServerSocket bound successfully")
+                val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
+                debugLog("addTunnel: calling client.newLocalPortForwarder")
+                val forwarder = client.newLocalPortForwarder(params, serverSocket)
+                debugLog("addTunnel: forwarder created successfully")
 
-                        // Start listener in its own daemon thread
-                        thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
-                            runCatching { forwarder.listen() }
-                                .onFailure { runCatching { serverSocket.close() } }
-                        }
-
-                        // Brief pause to let listen() start
-                        Thread.sleep(300)
-
-                        // Verify the port is actually accepting connections
-                        val testSocket = Socket()
-                        try {
-                            testSocket.connect(InetSocketAddress("127.0.0.1", tunnel.localPort), 500)
-                            ok = true
-                            holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
-                        } catch (e: Exception) {
-                            ok = false
-                            runCatching { forwarder.close() }
+                // Start listener in its own daemon thread
+                thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
+                    debugLog("addTunnel: starting forwarder.listen()")
+                    runCatching { forwarder.listen() }
+                        .onFailure { e ->
+                            debugLog("addTunnel: forwarder.listen() FAILED: ${e.javaClass.simpleName}: ${e.message}")
                             runCatching { serverSocket.close() }
-                        } finally {
-                            runCatching { testSocket.close() }
                         }
-                    }
-                    Tunnel.TunnelType.REMOTE -> ok = true
-                    Tunnel.TunnelType.DYNAMIC -> ok = true
+                }
+
+                // Brief pause to let listen() start
+                Thread.sleep(300)
+                debugLog("addTunnel: slept 300ms, verifying port is accepting connections")
+
+                // Verify the port is actually accepting connections
+                val testSocket = Socket()
+                try {
+                    testSocket.connect(InetSocketAddress("127.0.0.1", tunnel.localPort), 500)
+                    debugLog("addTunnel: port ${tunnel.localPort} is accepting connections")
+                    ok = true
+                    holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
+                    debugLog("addTunnel: tunnel registered as active")
+                } catch (e: Exception) {
+                    debugLog("addTunnel: port verify FAILED: ${e.javaClass.simpleName}: ${e.message}")
+                    errorMsg = "Port ${tunnel.localPort} not accepting connections: ${e.message}"
+                    ok = false
+                    runCatching { forwarder.close() }
+                    runCatching { serverSocket.close() }
+                } finally {
+                    runCatching { testSocket.close() }
                 }
             } catch (e: Exception) {
+                debugLog("addTunnel: EXCEPTION: ${e.javaClass.simpleName}: ${e.message}")
+                errorMsg = "${e.javaClass.simpleName}: ${e.message}"
                 ok = false
+                e.stackTrace.take(10).forEach { ste ->
+                    debugLog("  at ${ste.className}.${ste.methodName}(${ste.fileName}:${ste.lineNumber})")
+                }
             } catch (e: Throwable) {
+                debugLog("addTunnel: THROWABLE: ${e.javaClass.simpleName}: ${e.message}")
+                errorMsg = "${e.javaClass.simpleName}: ${e.message}"
                 ok = false
+                e.stackTrace.take(10).forEach { ste ->
+                    debugLog("  at ${ste.className}.${ste.methodName}(${ste.fileName}:${ste.lineNumber})")
+                }
             }
 
             // Always post result back to Main thread

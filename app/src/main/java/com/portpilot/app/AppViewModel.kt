@@ -1,7 +1,6 @@
 package com.portpilot.app
 
 import android.app.Application
-import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.portpilot.app.data.Alert
@@ -42,11 +41,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
 import java.util.UUID
+import android.content.Intent
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val connectionManager = SshConnectionManager.getInstance(application)
+    // Debug log file: written to /storage/emulated/0/Documents/portpilot-debug.log
+private val connectionManager = SshConnectionManager.getInstance(application)
     private val appContext = application.applicationContext
 
     private val _connections = MutableStateFlow<List<Connection>>(emptyList())
