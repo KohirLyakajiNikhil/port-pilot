@@ -750,7 +750,7 @@ private fun TunnelsSettingsPage(
                     subtitle = "Incoming connections to a local port are forwarded to the remote host through the SSH server."
                 )
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(modifier = Modifier.fillMaxWidth()) {
                     items(items = tunnels, key = { it.id }) { tunnel ->
                         ModernTunnelRow(
                             tunnel = tunnel,
