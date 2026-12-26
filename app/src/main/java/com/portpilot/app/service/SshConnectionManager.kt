@@ -38,6 +38,7 @@ import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -978,7 +979,8 @@ class SshConnectionManager private constructor(private val context: Context) {
 
     /**
      * Runs all blocking socket/SSH work on a background thread with a 10s timeout.
-     * Returns true if the tunnel was successfully created, false otherwise.
+     * Returns true if the tunnel was successfully created AND the local port
+     * is actually accepting connections. Returns false otherwise.
      * Never throws — all exceptions are caught internally.
      */
     private fun createTunnelBlocking(holder: SessionHolder, tunnel: Tunnel): Boolean {
@@ -994,14 +996,52 @@ class SshConnectionManager private constructor(private val context: Context) {
                         val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
                         val forwarder = client.newLocalPortForwarder(params, serverSocket)
 
+                        // Track whether listen() started successfully or threw immediately
+                        val listenStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+                        val listenError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+
                         // Start listener in its own daemon thread — listen() blocks on accept()
                         thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
-                            runCatching { forwarder.listen() }
-                                .onFailure { runCatching { serverSocket.close() } }
+                            try {
+                                forwarder.listen()
+                                listenStarted.set(true)
+                            } catch (e: Throwable) {
+                                listenError.set(e)
+                                runCatching { serverSocket.close() }
+                            }
                         }
 
-                        holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
-                        result = true
+                        // Wait up to 2s for listen() to start or fail immediately
+                        val listenStartTime = System.currentTimeMillis()
+                        while (System.currentTimeMillis() - listenStartTime < 2000) {
+                            val err = listenError.get()
+                            if (err != null) {
+                                // listen() threw immediately — forwarder failed to start
+                                result = false
+                                runCatching { forwarder.close() }
+                                runCatching { serverSocket.close() }
+                                latch.countDown()
+                                return@thread
+                            }
+                            if (listenStarted.get()) break
+                            Thread.sleep(100)
+                        }
+
+                        // Verify the local port is actually accepting connections
+                        val socket = java.net.Socket()
+                        try {
+                            socket.connect(java.net.InetSocketAddress("127.0.0.1", tunnel.localPort), 1000)
+                            // TCP connection established — port is listening, tunnel works
+                            result = true
+                            holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
+                        } catch (e: Throwable) {
+                            // Port not accepting connections — tunnel failed
+                            result = false
+                            runCatching { forwarder.close() }
+                            runCatching { serverSocket.close() }
+                        } finally {
+                            runCatching { socket.close() }
+                        }
                     }
                     Tunnel.TunnelType.REMOTE -> result = true
                     Tunnel.TunnelType.DYNAMIC -> result = true
