@@ -74,7 +74,7 @@ fun AppRoot() {
                     editingConnection = null
                     editorOpen = true
                 },
-                showAddAction = !editorOpen
+                showAddAction = selectedScreen == AppScreen.Connections && !editorOpen
             )
         },
         bottomBar = {
