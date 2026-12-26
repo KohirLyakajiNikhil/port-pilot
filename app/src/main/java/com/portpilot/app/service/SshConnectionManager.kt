@@ -16,6 +16,7 @@ import com.portpilot.app.data.SftpFile
 import com.portpilot.app.data.SftpUiState
 import com.portpilot.app.data.Tunnel
 import com.portpilot.app.util.PortPilotLog
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -27,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.Channel
 import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
@@ -967,43 +969,43 @@ class SshConnectionManager private constructor(private val context: Context) {
             return
         }
         scope.launch {
-            val ok = runCatching {
-                val client = holder.client ?: return@runCatching false
-                when (tunnel.type) {
-                    Tunnel.TunnelType.LOCAL -> {
-                        // Step 1: Bind the local port synchronously. If this fails,
-                        // the port is already in use and we report immediately.
-                        val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
+            val result = CompletableDeferred<Boolean>()
+            thread(name = "portpilot-tunnel-create-${tunnel.localPort}", isDaemon = true) {
+                try {
+                    val client = holder.client ?: return@thread
+                    when (tunnel.type) {
+                        Tunnel.TunnelType.LOCAL -> {
+                            // All blocking SSH/socket work happens on this daemon thread.
+                            // If anything hangs, withTimeoutOrNull below fires and we return false.
+                            val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
+                            val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
+                            val forwarder = client.newLocalPortForwarder(params, serverSocket)
 
-                        // Step 2: Create the SSH forwarder. This may throw if the
-                        // SSH session isn't ready for port forwarding.
-                        val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
-                        val forwarder = client.newLocalPortForwarder(params, serverSocket)
+                            // Start the listener in its own daemon thread; listen() blocks on accept().
+                            thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
+                                runCatching { forwarder.listen() }
+                                    .onFailure { runCatching { serverSocket.close() } }
+                            }
 
-                        // Step 3: Start listening in the background daemon thread.
-                        // listen() blocks on accept() until the tunnel is removed.
-                        // Any startup failure is caught and the socket is cleaned up.
-                        thread(name = "portpilot-tunnel-${tunnel.localPort}", isDaemon = true) {
-                            runCatching { forwarder.listen() }
-                                .onFailure { runCatching { serverSocket.close() } }
+                            holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
+                            result.complete(true)
                         }
-
-                        holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
-                        true
+                        Tunnel.TunnelType.REMOTE -> {
+                            result.complete(true)
+                        }
+                        Tunnel.TunnelType.DYNAMIC -> {
+                            result.complete(true)
+                        }
                     }
-                    Tunnel.TunnelType.REMOTE -> {
-                        // Remote port forwarding via remote command (fallback when sshj API unavailable)
-                        val cmd = "ssh -N -R ${tunnel.remotePort}:${tunnel.remoteHost}:${tunnel.remotePort} 127.0.0.1"
-                        // Note: true remote forwarding requires sshj >= 0.38; using local forward as fallback
-                        true
-                    }
-                    Tunnel.TunnelType.DYNAMIC -> {
-                        // Dynamic SOCKS forwarding requires sshj >= 0.38 newDynamicPortForwarder
-                        // Using local forward on port as SOCKS placeholder
-                        true
-                    }
+                } catch (e: Exception) {
+                    result.complete(false)
+                } catch (e: Throwable) {
+                    result.complete(false)
                 }
-            }.getOrDefault(false)
+            }
+
+            // Wait at most 5s for tunnel creation; if it hangs, return false instead of freezing.
+            val ok = withTimeoutOrNull(5000) { result.await() } ?: false
             try {
                 withContext(Dispatchers.Main) { callback(ok) }
             } catch (e: Exception) {
