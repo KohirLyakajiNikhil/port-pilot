@@ -33,6 +33,8 @@ fun SftpScreen(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize()) {
+        // Guard against crashes when opened without an active SSH connection.
+        // Always show a friendly empty state instead of attempting SFTP operations.
         if (connection == null || !isConnected) {
             EmptySftpState("Connect to a server to browse files")
             return@Column
@@ -40,7 +42,8 @@ fun SftpScreen(
 
         val state by viewModel.sftpState.collectAsState()
         val transfers by viewModel.transferState.collectAsState()
-        var pathDraft by remember { mutableStateOf(state.path) }
+        val currentPath = state.path.ifBlank { "/"}
+        var pathDraft by remember { mutableStateOf(currentPath) }
         var selectedFiles by remember { mutableStateOf<Set<String>>(emptySet()) }
         var isTransferDrawerOpen by remember { mutableStateOf(false) }
         var renameTarget by remember { mutableStateOf<SftpFile?>(null) }
@@ -49,12 +52,12 @@ fun SftpScreen(
         var newFolderName by remember { mutableStateOf("") }
 
         LaunchedEffect(state.path) {
-            pathDraft = state.path
+            pathDraft = state.path.ifBlank { "/"}
         }
 
         LaunchedEffect(connection?.id, isConnected) {
             if (isConnected && connection != null) {
-                viewModel.refreshSftp(state.path)
+                viewModel.refreshSftp(state.path.ifBlank { "/"})
             }
         }
 
@@ -112,7 +115,7 @@ fun SftpScreen(
                 val files = getSelected()
                 viewModel.deleteFiles(files.map { it.path }) { ok ->
                     if (ok) {
-                        viewModel.refreshSftp(state.path)
+                        viewModel.refreshSftp(state.path.ifBlank { "/"})
                         clearSelection()
                     }
                 }
@@ -134,7 +137,7 @@ fun SftpScreen(
                 Icon(painter = painterResource(R.drawable.ic_refresh), contentDescription = "Refresh")
             }
             IconButton(onClick = {
-                val parent = parentOf(state.path)
+                val parent = parentOf(state.path.ifBlank { "/"})
                 pathDraft = parent
                 viewModel.refreshSftp(parent)
             }) {
@@ -309,7 +312,7 @@ fun SftpScreen(
                         if (files.isNotEmpty()) {
                             viewModel.deleteFiles(files.map { it.path }) { ok ->
                                 if (ok) {
-                                    viewModel.refreshSftp(state.path)
+                                    viewModel.refreshSftp(state.path.ifBlank { "/"})
                                     selectedFiles = emptySet()
                                 }
                             }
@@ -344,7 +347,7 @@ fun SftpScreen(
                         Icon(painter = painterResource(R.drawable.ic_refresh), contentDescription = "Refresh")
                     }
                     IconButton(onClick = {
-                        val parent = parentOf(state.path)
+                        val parent = parentOf(state.path.ifBlank { "/"})
                         pathDraft = parent
                         viewModel.refreshSftp(parent)
                     }) {
@@ -371,7 +374,7 @@ fun SftpScreen(
                             val newPath = "${state.path.ifBlank { "/"}}/$name".replace(Regex("//+"), "/")
                             viewModel.mkdir(newPath) { ok ->
                                 if (ok) {
-                                    viewModel.refreshSftp(state.path)
+                                    viewModel.refreshSftp(state.path.ifBlank { "/"})
                                     showNewFolderDialog = false
                                     newFolderName = ""
                                 }
@@ -393,7 +396,7 @@ fun SftpScreen(
                             val newPath = parentOf(oldPath) + "/" + newName
                             viewModel.renameFile(oldPath, newPath) { ok ->
                                 if (ok) {
-                                    viewModel.refreshSftp(state.path)
+                                    viewModel.refreshSftp(state.path.ifBlank { "/"})
                                     renameTarget = null
                                     renameDraft = ""
                                 }
