@@ -179,7 +179,7 @@ fun TerminalScreen(
         // PTY match the actual area on the phone (including while the keyboard
         // is open), instead of forcing every line to wrap at 80 columns.
         BoxWithConstraints(
-            modifier = Modifier.weight(1f).fillMaxWidth()
+            modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xFF000000))
         ) {
             val paneWidthDp = if (isSplitScreen) maxWidth.value / 2f else maxWidth.value
             val viewportHeightDp = maxHeight.value
@@ -366,15 +366,36 @@ private fun TerminalDisplay(
         }
     }
 
-    LaunchedEffect(snapshot.lines.size, snapshot.cursorLine, followOutput) {
-        if (followOutput && snapshot.lines.isNotEmpty()) {
-            listState.scrollToItem(snapshot.lines.lastIndex)
-        }
-    }
-
-    Box(
-        modifier = modifier.background(Color(0xFF000000))
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth().background(Color(0xFF000000))
     ) {
+        val viewportHeight = maxHeight.value.toInt()
+        // Approximate number of rows that fit in the terminal viewport so we
+        // can anchor the cursor at the bottom when following output.
+        val approxLineHeightDp = (fontSize * 1.25f).coerceAtLeast(1f)
+        val visibleRows =
+            ((viewportHeight - 8f) / approxLineHeightDp).toInt().coerceAtLeast(1)
+
+        // Keep the cursor at the bottom of the viewport when following output.
+        // Re-runs whenever the viewport size changes (keyboard open/close,
+        // rotation, font size) so the terminal re-fills the screen instead of
+        // leaving empty space at the top.
+        LaunchedEffect(
+            viewportHeight,
+            snapshot.lines.size,
+            snapshot.cursorLine,
+            followOutput,
+            visibleRows
+        ) {
+            if (followOutput && snapshot.lines.isNotEmpty()) {
+                val target =
+                    (snapshot.cursorLine - visibleRows + 1).coerceIn(0, snapshot.lines.lastIndex)
+                if (listState.firstVisibleItemIndex != target) {
+                    listState.scrollToItem(target)
+                }
+            }
+        }
+
         SelectionContainer {
             LazyColumn(
                 state = listState,
