@@ -127,237 +127,236 @@ fun SettingsScreen(
                     SettingsPage.MultiServer -> MultiServerSettingsPage(viewModel = viewModel)
                 }
             }
-            return@Column
-        }
-
-        // ===== Header =====
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_settings),
-                contentDescription = "Settings",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(32.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // ===== Appearance =====
-        SettingsSection(title = "Appearance") {
-            SettingDropdown(
-                label = "Theme",
-                value = settings.theme,
-                items = listOf("System", "Light", "Dark"),
-                onSelect = { value ->
-                    viewModel.saveSettings(settings.copy(theme = value))
-                }
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            SettingDropdown(
-                label = "Terminal font size",
-                value = settings.terminalFontSize,
-                items = listOf("Small", "Medium", "Large"),
-                onSelect = { value ->
-                    viewModel.saveSettings(settings.copy(terminalFontSize = value))
-                }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // ===== Connection defaults =====
-        SettingsSection(title = "Connection Defaults") {
-            SettingTextField(
-                label = "Connect timeout (seconds, 5-120)",
-                value = settings.connectTimeoutSeconds.toString(),
-                onValueChange = { value ->
-                    value.toIntOrNull()?.let { intValue ->
-                        if (intValue in 5..120) {
-                            viewModel.saveSettings(settings.copy(connectTimeoutSeconds = intValue))
-                        }
-                    }
-                }
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            SettingTextField(
-                label = "Keep-alive interval (seconds, 0-600; 0 disables)",
-                value = settings.keepAliveSeconds.toString(),
-                onValueChange = { value ->
-                    value.toIntOrNull()?.let { intValue ->
-                        if (intValue in 0..600) {
-                            viewModel.saveSettings(settings.copy(keepAliveSeconds = intValue))
-                        }
-                    }
-                }
-            )
-            Spacer(modifier = Modifier.height(16.dp))
+        } else {
+            // ===== Header =====
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Auto-reconnect",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Reconnect automatically when a connection drops",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Switch(
-                    checked = settings.autoReconnect,
-                    onCheckedChange = { checked ->
-                        viewModel.saveSettings(settings.copy(autoReconnect = checked))
-                    },
-                    colors = SwitchDefaults.colors(
-                        uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                        checkedTrackColor = MaterialTheme.colorScheme.primary
-                    )
+                Icon(
+                    painter = painterResource(R.drawable.ic_settings),
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
-        }
+            Spacer(modifier = Modifier.height(24.dp))
 
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // ===== SSH =====
-        SettingsSection(title = "SSH") {
-            SettingDropdown(
-                label = "Host key checking",
-                value = settings.hostKeyChecking,
-                items = listOf("Ask on first connect", "Always accept", "Always reject"),
-                onSelect = { value ->
-                    viewModel.saveSettings(settings.copy(hostKeyChecking = value))
-                }
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            SettingDropdown(
-                label = "Default terminal type (TERM)",
-                value = settings.defaultTerminalType,
-                items = listOf("xterm-256color", "xterm", "vt100", "ansi"),
-                onSelect = { value ->
-                    viewModel.saveSettings(settings.copy(defaultTerminalType = value))
-                }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // ===== Tools (moved from bottom tabs) =====
-        SettingsSection(title = "Tools") {
-            SettingsSectionButton(
-                icon = painterResource(R.drawable.ic_insert_drive_file),
-                title = "Command Library",
-                subtitle = "Save and run commands across servers",
-                iconTint = MaterialTheme.colorScheme.primary,
-                onClick = { settingsPage = SettingsPage.Snippets }
-            )
-            Divider(modifier = Modifier.padding(vertical = 4.dp))
-            SettingsSectionButton(
-                icon = painterResource(R.drawable.ic_alt_route),
-                title = "Port Forwarding & Tunnels",
-                subtitle = "Forward local ports through an SSH connection",
-                iconTint = MaterialTheme.colorScheme.primary,
-                onClick = { settingsPage = SettingsPage.Tunnels }
-            )
-            Divider(modifier = Modifier.padding(vertical = 4.dp))
-            SettingsSectionButton(
-                icon = painterResource(R.drawable.ic_refresh),
-                title = "Multi-Server Execution",
-                subtitle = "Run one command on several servers at once",
-                iconTint = MaterialTheme.colorScheme.primary,
-                onClick = { settingsPage = SettingsPage.MultiServer }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // ===== Data & storage =====
-        SettingsSection(title = "Data & Storage") {
-            SettingsRow(
-                icon = painterResource(R.drawable.ic_content_copy),
-                title = "Export connections",
-                subtitle = "Save all connections to a JSON file",
-                onClick = {
-                    val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
-                    runCatching {
-                        exportLauncher.launch("port-pilot-connections-$stamp.json")
-                    }.onFailure {
-                        toast("No file picker available")
+            // ===== Appearance =====
+            SettingsSection(title = "Appearance") {
+                SettingDropdown(
+                    label = "Theme",
+                    value = settings.theme,
+                    items = listOf("System", "Light", "Dark"),
+                    onSelect = { value ->
+                        viewModel.saveSettings(settings.copy(theme = value))
                     }
-                }
-            )
-            Divider(modifier = Modifier.padding(vertical = 4.dp))
-            SettingsRow(
-                icon = painterResource(R.drawable.ic_edit),
-                title = "Import connections",
-                subtitle = "Restore from an exported file (credentials must be re-entered)",
-                onClick = {
-                    runCatching {
-                        importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                    }.onFailure {
-                        toast("No file picker available")
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                SettingDropdown(
+                    label = "Terminal font size",
+                    value = settings.terminalFontSize,
+                    items = listOf("Small", "Medium", "Large"),
+                    onSelect = { value ->
+                        viewModel.saveSettings(settings.copy(terminalFontSize = value))
                     }
-                }
-            )
-            Divider(modifier = Modifier.padding(vertical = 4.dp))
-            SettingsRow(
-                icon = painterResource(R.drawable.ic_delete_sweep),
-                title = "Clear all data",
-                subtitle = "Remove all connections, host keys, snippets, and cached data",
-                onClick = { showClearDialog = true }
-            )
-        }
+                )
+            }
 
-        Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
-        // ===== About =====
-        SettingsSection(title = "About") {
-            SettingsRow(
-                icon = painterResource(R.drawable.ic_info),
-                title = "Version",
-                subtitle = "Port Pilot ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
-                onClick = null
-            )
-            Divider(modifier = Modifier.padding(vertical = 4.dp))
-            SettingsRow(
-                icon = painterResource(R.drawable.ic_error_outline),
-                title = "Send feedback",
-                subtitle = "Report a bug or suggest a feature on GitHub",
-                onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/KohirLyakajiNikhil/port-pilot/issues")
-                            )
+            // ===== Connection defaults =====
+            SettingsSection(title = "Connection Defaults") {
+                SettingTextField(
+                    label = "Connect timeout (seconds, 5-120)",
+                    value = settings.connectTimeoutSeconds.toString(),
+                    onValueChange = { value ->
+                        value.toIntOrNull()?.let { intValue ->
+                            if (intValue in 5..120) {
+                                viewModel.saveSettings(settings.copy(connectTimeoutSeconds = intValue))
+                            }
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                SettingTextField(
+                    label = "Keep-alive interval (seconds, 0-600; 0 disables)",
+                    value = settings.keepAliveSeconds.toString(),
+                    onValueChange = { value ->
+                        value.toIntOrNull()?.let { intValue ->
+                            if (intValue in 0..600) {
+                                viewModel.saveSettings(settings.copy(keepAliveSeconds = intValue))
+                            }
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-reconnect",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                    }.onFailure {
-                        toast("No browser available")
+                        Text(
+                            text = "Reconnect automatically when a connection drops",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.autoReconnect,
+                        onCheckedChange = { checked ->
+                            viewModel.saveSettings(settings.copy(autoReconnect = checked))
+                        },
+                        colors = SwitchDefaults.colors(
+                            uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                        )
+                    )
                 }
-            )
-            Divider(modifier = Modifier.padding(vertical = 4.dp))
-            SettingsRow(
-                icon = painterResource(R.drawable.ic_info),
-                title = "Open source licenses",
-                subtitle = "View third-party library licenses",
-                onClick = { showLicensesDialog = true }
-            )
-        }
+            }
 
-        Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // ===== SSH =====
+            SettingsSection(title = "SSH") {
+                SettingDropdown(
+                    label = "Host key checking",
+                    value = settings.hostKeyChecking,
+                    items = listOf("Ask on first connect", "Always accept", "Always reject"),
+                    onSelect = { value ->
+                        viewModel.saveSettings(settings.copy(hostKeyChecking = value))
+                    }
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                SettingDropdown(
+                    label = "Default terminal type (TERM)",
+                    value = settings.defaultTerminalType,
+                    items = listOf("xterm-256color", "xterm", "vt100", "ansi"),
+                    onSelect = { value ->
+                        viewModel.saveSettings(settings.copy(defaultTerminalType = value))
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // ===== Tools (moved from bottom tabs) =====
+            SettingsSection(title = "Tools") {
+                SettingsSectionButton(
+                    icon = painterResource(R.drawable.ic_insert_drive_file),
+                    title = "Command Library",
+                    subtitle = "Save and run commands across servers",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = { settingsPage = SettingsPage.Snippets }
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsSectionButton(
+                    icon = painterResource(R.drawable.ic_alt_route),
+                    title = "Port Forwarding & Tunnels",
+                    subtitle = "Forward local ports through an SSH connection",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = { settingsPage = SettingsPage.Tunnels }
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsSectionButton(
+                    icon = painterResource(R.drawable.ic_refresh),
+                    title = "Multi-Server Execution",
+                    subtitle = "Run one command on several servers at once",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = { settingsPage = SettingsPage.MultiServer }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // ===== Data & storage =====
+            SettingsSection(title = "Data & Storage") {
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_content_copy),
+                    title = "Export connections",
+                    subtitle = "Save all connections to a JSON file",
+                    onClick = {
+                        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                        runCatching {
+                            exportLauncher.launch("port-pilot-connections-$stamp.json")
+                        }.onFailure {
+                            toast("No file picker available")
+                        }
+                    }
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_edit),
+                    title = "Import connections",
+                    subtitle = "Restore from an exported file (credentials must be re-entered)",
+                    onClick = {
+                        runCatching {
+                            importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        }.onFailure {
+                            toast("No file picker available")
+                        }
+                    }
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_delete_sweep),
+                    title = "Clear all data",
+                    subtitle = "Remove all connections, host keys, snippets, and cached data",
+                    onClick = { showClearDialog = true }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // ===== About =====
+            SettingsSection(title = "About") {
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_info),
+                    title = "Version",
+                    subtitle = "Port Pilot ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                    onClick = null
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_error_outline),
+                    title = "Send feedback",
+                    subtitle = "Report a bug or suggest a feature on GitHub",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/KohirLyakajiNikhil/port-pilot/issues")
+                                )
+                            )
+                        }.onFailure {
+                            toast("No browser available")
+                        }
+                    }
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_info),
+                    title = "Open source licenses",
+                    subtitle = "View third-party library licenses",
+                    onClick = { showLicensesDialog = true }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(32.dp))
+        }
     }
 
     if (showClearDialog) {

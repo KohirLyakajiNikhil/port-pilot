@@ -1,15 +1,18 @@
 # Port Pilot – Release Notes
 
-## Port Pilot v1.4.4 (build 18) - latest-dev
+## Port Pilot v1.4.5 (build 19) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk
 
 ### Fixed
 
-- **Files tab crash without active SSH connection** - the SFTP file browser now uses if/else (instead of early return) for Compose slot-table stability, so opening the Files tab without a connected server reliably shows the empty state instead of crashing. All `state.path` accesses are null-safe and SFTP operations are guarded behind connection checks.
+- **Files tab crash without active SSH connection** - the SFTP file browser now uses if/else (instead of early return) for Compose slot-table stability, so opening the Files tab without a connected server reliably shows the empty state instead of crashing. All `state.path` accesses are null-safe and SFTP operations are guarded behind connection checks. SFTP content extracted to a separate composable for additional stability.
+- **Command Library crash** - settings subsection pages now use if/else instead of early return for Compose slot-table stability.
+- **Settings gear icon** - replaced with a clean, recognizable gear/cog icon that renders correctly in the launcher and bottom nav.
+- **Modernized settings subsections** - Command Library, Port Forwarding & Tunnels, and Multi-Server Execution pages now use a consistent production-level design system: header cards with descriptions, section cards with rounded corners, filled buttons, status chips, selected-state highlighting, and modern empty states.
 
 ---
-## Port Pilot v1.4.3 (build 17) - latest-dev
+## Port Pilot v1.4.4 (build 18) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk
 
