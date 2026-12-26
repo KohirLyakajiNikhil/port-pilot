@@ -658,11 +658,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             isActive = false,
             type = type
         )
+        // Add optimistically so UI responds immediately — shows "Starting…"
+        _tunnels.value = _tunnels.value + tunnel
         connectionManager.addTunnel(conn.id, tunnel) { ok ->
             if (ok) {
-                _tunnels.value = _tunnels.value + tunnel.copy(isActive = true)
+                _tunnels.value = _tunnels.value.map { if (it.id == tunnel.id) it.copy(isActive = true) else it }
                 _tunnelError.value = null
             } else {
+                _tunnels.value = _tunnels.value.filterNot { it.id == tunnel.id }
                 _tunnelError.value = "Could not open local port $localPort on this device"
             }
         }

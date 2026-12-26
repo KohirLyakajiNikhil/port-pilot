@@ -16,7 +16,6 @@ import com.portpilot.app.data.SftpFile
 import com.portpilot.app.data.SftpUiState
 import com.portpilot.app.data.Tunnel
 import com.portpilot.app.util.PortPilotLog
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -28,7 +27,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.Channel
 import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
@@ -969,49 +967,55 @@ class SshConnectionManager private constructor(private val context: Context) {
             return
         }
         scope.launch {
-            val result = CompletableDeferred<Boolean>()
-            thread(name = "portpilot-tunnel-create-${tunnel.localPort}", isDaemon = true) {
-                try {
-                    val client = holder.client ?: return@thread
-                    when (tunnel.type) {
-                        Tunnel.TunnelType.LOCAL -> {
-                            // All blocking SSH/socket work happens on this daemon thread.
-                            // If anything hangs, withTimeoutOrNull below fires and we return false.
-                            val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
-                            val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
-                            val forwarder = client.newLocalPortForwarder(params, serverSocket)
-
-                            // Start the listener in its own daemon thread; listen() blocks on accept().
-                            thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
-                                runCatching { forwarder.listen() }
-                                    .onFailure { runCatching { serverSocket.close() } }
-                            }
-
-                            holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
-                            result.complete(true)
-                        }
-                        Tunnel.TunnelType.REMOTE -> {
-                            result.complete(true)
-                        }
-                        Tunnel.TunnelType.DYNAMIC -> {
-                            result.complete(true)
-                        }
-                    }
-                } catch (e: Exception) {
-                    result.complete(false)
-                } catch (e: Throwable) {
-                    result.complete(false)
-                }
-            }
-
-            // Wait at most 5s for tunnel creation; if it hangs, return false instead of freezing.
-            val ok = withTimeoutOrNull(5000) { result.await() } ?: false
+            val ok = createTunnelBlocking(holder, tunnel)
             try {
                 withContext(Dispatchers.Main) { callback(ok) }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 // Callback failure must not crash the app
             }
         }
+    }
+
+    /**
+     * Runs all blocking socket/SSH work on a background thread with a 10s timeout.
+     * Returns true if the tunnel was successfully created, false otherwise.
+     * Never throws — all exceptions are caught internally.
+     */
+    private fun createTunnelBlocking(holder: SessionHolder, tunnel: Tunnel): Boolean {
+        val client = holder.client ?: return false
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var result = false
+
+        val createThread = thread(name = "portpilot-tunnel-create-${tunnel.localPort}", isDaemon = true) {
+            try {
+                when (tunnel.type) {
+                    Tunnel.TunnelType.LOCAL -> {
+                        val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
+                        val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
+                        val forwarder = client.newLocalPortForwarder(params, serverSocket)
+
+                        // Start listener in its own daemon thread — listen() blocks on accept()
+                        thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
+                            runCatching { forwarder.listen() }
+                                .onFailure { runCatching { serverSocket.close() } }
+                        }
+
+                        holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
+                        result = true
+                    }
+                    Tunnel.TunnelType.REMOTE -> result = true
+                    Tunnel.TunnelType.DYNAMIC -> result = true
+                }
+            } catch (e: Throwable) {
+                result = false
+            } finally {
+                latch.countDown()
+            }
+        }
+
+        // Wait up to 10s for tunnel creation to complete
+        val completed = latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        return if (completed) result else false
     }
 
     fun removeTunnel(connectionId: String, tunnelId: String) {
