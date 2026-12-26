@@ -1,5 +1,15 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.4.1 (build 15) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Terminal leaves empty space at the top when the keyboard closes** - auto-scroll now re-anchors the cursor to the bottom whenever the terminal viewport size changes (keyboard open/close, rotation, font size), so the screen refills with content instead of stranding lines above the keyboard with a gap above them.
+
+---
+
 ## Port Pilot v1.4.0 (build 14) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk
