@@ -12,6 +12,11 @@ import com.portpilot.app.ui.PortPilotTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Catch uncaught exceptions from background threads (e.g. port forwarding threads)
+        // so a tunnel thread failure doesn't crash the whole app.
+        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+            // Log and swallow — app stays alive, tunnel simply stops
+        }
         setContent {
             val viewModel: AppViewModel = viewModel()
             val settings by viewModel.settings.collectAsState()

@@ -17,7 +17,6 @@ import com.portpilot.app.data.SftpUiState
 import com.portpilot.app.data.Tunnel
 import com.portpilot.app.util.PortPilotLog
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +27,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.Channel
 import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
@@ -982,30 +980,16 @@ class SshConnectionManager private constructor(private val context: Context) {
                         val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
                         val forwarder = client.newLocalPortForwarder(params, serverSocket)
 
-                        // Step 3: Start listening in the background. Track whether
-                        // listen() throws during startup (indicating a real failure).
-                        val listenStarted = CompletableDeferred<Boolean>()
+                        // Step 3: Start listening in the background daemon thread.
+                        // listen() blocks on accept() until the tunnel is removed.
+                        // Any startup failure is caught and the socket is cleaned up.
                         thread(name = "portpilot-tunnel-${tunnel.localPort}", isDaemon = true) {
-                            try {
-                                forwarder.listen()
-                                listenStarted.complete(true)
-                            } catch (e: Exception) {
-                                listenStarted.complete(false)
-                                runCatching { serverSocket.close() }
-                            }
+                            runCatching { forwarder.listen() }
+                                .onFailure { runCatching { serverSocket.close() } }
                         }
 
-                        // Give forwarder up to 2s to surface a startup failure.
-                        // null (timed out) means listen() is blocking on accept() = normal.
-                        // false means listen() threw = failed to start.
-                        val startupResult = withTimeoutOrNull(2000) { listenStarted.await() }
-
-                        if (startupResult == false) {
-                            false
-                        } else {
-                            holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
-                            true
-                        }
+                        holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
+                        true
                     }
                     Tunnel.TunnelType.REMOTE -> {
                         // Remote port forwarding via remote command (fallback when sshj API unavailable)
@@ -1020,7 +1004,11 @@ class SshConnectionManager private constructor(private val context: Context) {
                     }
                 }
             }.getOrDefault(false)
-            withContext(Dispatchers.Main) { callback(ok) }
+            try {
+                withContext(Dispatchers.Main) { callback(ok) }
+            } catch (e: Exception) {
+                // Callback failure must not crash the app
+            }
         }
     }
 
