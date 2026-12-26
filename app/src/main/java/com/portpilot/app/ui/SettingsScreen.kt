@@ -538,8 +538,10 @@ private fun SnippetsSettingsPage(viewModel: AppViewModel) {
             )
             Spacer(modifier = Modifier.height(24.dp))
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(items = snippets, key = { it.id }) { snippet ->
+            // Column + forEach: this page is inside a verticalScroll container,
+            // where LazyColumn would crash with infinite-height constraints.
+            Column(modifier = Modifier.fillMaxWidth()) {
+                snippets.forEach { snippet ->
                     ModernSnippetCard(
                         snippet = snippet,
                         onEdit = {
@@ -750,8 +752,11 @@ private fun TunnelsSettingsPage(
                     subtitle = "Incoming connections to a local port are forwarded to the remote host through the SSH server."
                 )
             } else {
-                LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                    items(items = tunnels, key = { it.id }) { tunnel ->
+                // Use Column + forEach instead of LazyColumn: this page lives inside a
+                // vertically scrollable Column, and LazyColumn cannot be measured with
+                // infinite height constraints (crashes when the list becomes non-empty).
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    tunnels.forEach { tunnel ->
                         ModernTunnelRow(
                             tunnel = tunnel,
                             onRemove = { viewModel.removeTunnel(tunnel.id) }
@@ -1089,8 +1094,9 @@ private fun MultiServerSettingsPage(viewModel: AppViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(executions) { exec ->
+            // Column + forEach: inside verticalScroll container, LazyColumn would crash.
+            Column(modifier = Modifier.fillMaxWidth()) {
+                executions.forEach { exec ->
                     ModernExecutionCard(exec = exec)
                 }
             }
