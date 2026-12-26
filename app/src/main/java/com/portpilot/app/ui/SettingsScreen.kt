@@ -51,7 +51,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    var settingsPage by remember { mutableStateOf<SettingsPage?>(null) }
+    var expandedToolsSection by remember { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
 
@@ -108,27 +108,7 @@ fun SettingsScreen(
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        // When a sub-page is open, show it with a back button instead of the main list.
-        if (settingsPage != null) {
-            val page = settingsPage!!
-            SettingsPageShell(
-                title = page.title,
-                icon = page.icon,
-                description = page.description,
-                onBack = { settingsPage = null }
-            ) {
-                when (page) {
-                    SettingsPage.Snippets -> SnippetsSettingsPage(viewModel = viewModel)
-                    SettingsPage.Tunnels -> TunnelsSettingsPage(
-                        connection = selectedConnection,
-                        isConnected = isConnected,
-                        viewModel = viewModel
-                    )
-                    SettingsPage.MultiServer -> MultiServerSettingsPage(viewModel = viewModel)
-                }
-            }
-        } else {
-            // ===== Header =====
+        // ===== Header =====
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -252,31 +232,59 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // ===== Tools (moved from bottom tabs) =====
+            // ===== Tools (inline accordion dropdowns) =====
             SettingsSection(title = "Tools") {
                 SettingsSectionButton(
                     icon = painterResource(R.drawable.ic_insert_drive_file),
                     title = "Command Library",
                     subtitle = "Save and run commands across servers",
                     iconTint = MaterialTheme.colorScheme.primary,
-                    onClick = { settingsPage = SettingsPage.Snippets }
+                    isExpanded = expandedToolsSection == "snippets",
+                    onClick = {
+                        expandedToolsSection = if (expandedToolsSection == "snippets") null else "snippets"
+                    }
                 )
+                if (expandedToolsSection == "snippets") {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SnippetsSettingsPage(viewModel = viewModel)
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 Divider(modifier = Modifier.padding(vertical = 4.dp))
                 SettingsSectionButton(
                     icon = painterResource(R.drawable.ic_alt_route),
                     title = "Port Forwarding & Tunnels",
                     subtitle = "Forward local ports through an SSH connection",
                     iconTint = MaterialTheme.colorScheme.primary,
-                    onClick = { settingsPage = SettingsPage.Tunnels }
+                    isExpanded = expandedToolsSection == "tunnels",
+                    onClick = {
+                        expandedToolsSection = if (expandedToolsSection == "tunnels") null else "tunnels"
+                    }
                 )
+                if (expandedToolsSection == "tunnels") {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TunnelsSettingsPage(
+                        connection = selectedConnection,
+                        isConnected = isConnected,
+                        viewModel = viewModel
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 Divider(modifier = Modifier.padding(vertical = 4.dp))
                 SettingsSectionButton(
                     icon = painterResource(R.drawable.ic_refresh),
                     title = "Multi-Server Execution",
                     subtitle = "Run one command on several servers at once",
                     iconTint = MaterialTheme.colorScheme.primary,
-                    onClick = { settingsPage = SettingsPage.MultiServer }
+                    isExpanded = expandedToolsSection == "multiserver",
+                    onClick = {
+                        expandedToolsSection = if (expandedToolsSection == "multiserver") null else "multiserver"
+                    }
                 )
+                if (expandedToolsSection == "multiserver") {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    MultiServerSettingsPage(viewModel = viewModel)
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -356,7 +364,6 @@ fun SettingsScreen(
             }
 
             Spacer(modifier = Modifier.height(32.dp))
-        }
     }
 
     if (showClearDialog) {
@@ -373,29 +380,6 @@ fun SettingsScreen(
     if (showLicensesDialog) {
         LicensesDialog(onDismiss = { showLicensesDialog = false })
     }
-}
-
-/** Which settings sub-page is currently open. */
-private enum class SettingsPage(
-    val title: String,
-    val description: String,
-    val icon: Int
-) {
-    Snippets(
-        "Command Library",
-        "Saved commands you can execute on any connected server.",
-        R.drawable.ic_insert_drive_file
-    ),
-    Tunnels(
-        "Port Forwarding & Tunnels",
-        "Forward local ports through your SSH connection to reach remote services.",
-        R.drawable.ic_alt_route
-    ),
-    MultiServer(
-        "Multi-Server Execution",
-        "Run one command on several connected servers at once.",
-        R.drawable.ic_refresh
-    )
 }
 
 /** A settings sub-page shell: modern header with back arrow + scrollable page content. */
@@ -466,31 +450,32 @@ private fun SettingsSectionButton(
     title: String,
     subtitle: String,
     iconTint: Color,
+    isExpanded: Boolean,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
             .background(
-                color = MaterialTheme.colorScheme.surface,
+                color = if (isExpanded) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(12.dp)
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(36.dp),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 painter = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+                tint = if (isExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
             )
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -506,10 +491,10 @@ private fun SettingsSectionButton(
             )
         }
         Icon(
-            painter = painterResource(R.drawable.ic_arrow_downward),
+            painter = painterResource(if (isExpanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(18.dp)
         )
     }
 }

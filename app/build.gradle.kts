@@ -11,8 +11,8 @@ android {
         applicationId = "com.portpilot.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.4.5"
+        versionCode = 20
+        versionName = "1.4.6"
         vectorDrawables.useSupportLibrary = true
     }
 

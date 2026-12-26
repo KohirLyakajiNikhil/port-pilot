@@ -1,5 +1,14 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.4.6 (build 20) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Settings subsections feel "too thick" and buggy** - Command Library, Port Forwarding & Tunnels, and Multi-Server Execution are now inline accordion dropdowns inside Settings instead of navigating to separate full pages. Tap a section to expand it inline with a compact up/down arrow; tap again to collapse. Tighter padding, smaller icons, and a subtle highlight color make the expanded sections feel lightweight instead of clunky.
+
+---
 ## Port Pilot v1.4.5 (build 19) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk
