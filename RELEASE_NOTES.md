@@ -1,5 +1,17 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.4.0 (build 14) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Changed
+
+- **Settings restructured** - the bottom navigation bar is no longer crowded. Snippets (Command Library), Port Forwarding & Tunnels, and Multi-Server Execution are now inside Settings as clickable section cards, each opening its own page with a back button to return to the main Settings screen.
+- **Polished Settings** - professional production-ready look with section cards, consistent rows, dropdowns, switches, copy terminal, export/import connections, clear data, about, and open-source licenses.
+- **New app icon** - adaptive terminal-window launcher icon with traffic-light dots, live session indicator, cyan prompt and green cursor block, plus a monochrome themed-icon layer.
+- **Version bump** - `versionCode = 14`, `versionName = "1.4.0"`.
+
+---
 ## Release `latest-dev` (rolling)
 
 `latest-dev` is a rolling release tag. Every push to `main` rebuilds and republishes the APKs under this same tag, so the latest successful CI run is always what you download.

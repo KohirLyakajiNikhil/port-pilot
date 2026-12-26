@@ -6,8 +6,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -27,6 +31,7 @@ import com.portpilot.app.AppViewModel
 import com.portpilot.app.BuildConfig
 import com.portpilot.app.R
 import com.portpilot.app.data.ConnectionRepository
+import com.portpilot.app.data.Snippet
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -39,8 +44,12 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val settings by viewModel.settings.collectAsState()
+    val selectedConnection by viewModel.selectedConnection.collectAsState()
+    val isConnected = viewModel.isConnected(selectedConnection?.id ?: "")
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    var settingsPage by remember { mutableStateOf<SettingsPage?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
 
@@ -97,11 +106,45 @@ fun SettingsScreen(
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        // When a sub-page is open, show it with a back button instead of the main list.
+        if (settingsPage != null) {
+            val page = settingsPage!!
+            SettingsPageShell(
+                title = page.title,
+                icon = page.icon,
+                onBack = { settingsPage = null }
+            ) {
+                when (page) {
+                    SettingsPage.Snippets -> SnippetsSettingsPage(viewModel = viewModel)
+                    SettingsPage.Tunnels -> TunnelsSettingsPage(
+                        connection = selectedConnection,
+                        isConnected = isConnected,
+                        viewModel = viewModel
+                    )
+                    SettingsPage.MultiServer -> MultiServerSettingsPage(viewModel = viewModel)
+                }
+            }
+            return
+        }
+
+        // ===== Header =====
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_settings),
+                contentDescription = "Settings",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
         Spacer(modifier = Modifier.height(24.dp))
 
         // ===== Appearance =====
@@ -164,7 +207,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Default for new connections",
+                        text = "Reconnect automatically when a connection drops",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -208,6 +251,35 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
+        // ===== Tools (moved from bottom tabs) =====
+        SettingsSection(title = "Tools") {
+            SettingsSectionButton(
+                icon = painterResource(R.drawable.ic_insert_drive_file),
+                title = "Command Library",
+                subtitle = "Save and run commands across servers",
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = { settingsPage = SettingsPage.Snippets }
+            )
+            Divider(modifier = Modifier.padding(vertical = 4.dp))
+            SettingsSectionButton(
+                icon = painterResource(R.drawable.ic_alt_route),
+                title = "Port Forwarding & Tunnels",
+                subtitle = "Forward local ports through an SSH connection",
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = { settingsPage = SettingsPage.Tunnels }
+            )
+            Divider(modifier = Modifier.padding(vertical = 4.dp))
+            SettingsSectionButton(
+                icon = painterResource(R.drawable.ic_refresh),
+                title = "Multi-Server Execution",
+                subtitle = "Run one command on several servers at once",
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = { settingsPage = SettingsPage.MultiServer }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
         // ===== Data & storage =====
         SettingsSection(title = "Data & Storage") {
             SettingsRow(
@@ -238,9 +310,9 @@ fun SettingsScreen(
             )
             Divider(modifier = Modifier.padding(vertical = 4.dp))
             SettingsRow(
-                icon = painterResource(R.drawable.ic_delete),
+                icon = painterResource(R.drawable.ic_delete_sweep),
                 title = "Clear all data",
-                subtitle = "Remove all connections, host keys, and cached data",
+                subtitle = "Remove all connections, host keys, snippets, and cached data",
                 onClick = { showClearDialog = true }
             )
         }
@@ -286,65 +358,873 @@ fun SettingsScreen(
     }
 
     if (showClearDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearDialog = false },
-            title = { Text("Clear all data?") },
-            text = {
-                Text(
-                    "This removes all saved connections, host keys, snippets, alerts, AI configuration, " +
-                        "and resets settings. This cannot be undone."
-                )
+        ClearDataDialog(
+            onConfirm = {
+                showClearDialog = false
+                viewModel.clearAllData()
+                toast("All local data cleared")
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearDialog = false
-                        viewModel.clearAllData()
-                        toast("All local data cleared")
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Clear")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { showClearDialog = false }
         )
     }
 
     if (showLicensesDialog) {
-        AlertDialog(
-            onDismissRequest = { showLicensesDialog = false },
-            title = { Text("Open source licenses") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    LicenseEntry("sshj", "Apache License 2.0")
-                    LicenseEntry("Bouncy Castle (bcprov / bcpkix / bcutil)", "Bouncy Castle License")
-                    LicenseEntry("Kotlin & kotlinx.coroutines", "Apache License 2.0")
-                    LicenseEntry("AndroidX (Core, Activity, Lifecycle, DataStore, Biometric)", "Apache License 2.0")
-                    LicenseEntry("Jetpack Compose (UI, Foundation, Material3, Runtime)", "Apache License 2.0")
-                    LicenseEntry("OkHttp", "Apache License 2.0")
-                    LicenseEntry("EdDSA (net.i2p.crypto)", "CC0 1.0")
-                    LicenseEntry("asn-one", "Apache License 2.0")
-                    LicenseEntry("SLF4J", "MIT License")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Full license texts are available in each project's repository.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLicensesDialog = false }) {
-                    Text("Close")
-                }
+        LicensesDialog(onDismiss = { showLicensesDialog = false })
+    }
+}
+
+/** Which settings sub-page is currently open. */
+private enum class SettingsPage(
+    val title: String,
+    val icon: Int
+) {
+    Snippets("Command Library", R.drawable.ic_insert_drive_file),
+    Tunnels("Port Forwarding & Tunnels", R.drawable.ic_alt_route),
+    MultiServer("Multi-Server Execution", R.drawable.ic_refresh)
+}
+
+/** A settings sub-page shell: top bar with back arrow + scrollable page content. */
+@Composable
+private fun SettingsPageShell(
+    title: String,
+    icon: Int,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .background(MaterialTheme.colorScheme.surface)
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_arrow_downward),
+                    contentDescription = "Back to settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
             }
+            Spacer(modifier = Modifier.width(12.dp))
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        HorizontalDivider()
+        content()
+    }
+}
+
+/** Clickable section button inside the main settings list. */
+@Composable
+private fun SettingsSectionButton(
+    icon: Painter,
+    title: String,
+    subtitle: String,
+    iconTint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .background(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(12.dp)
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painter = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(24.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+            )
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_arrow_downward),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.size(20.dp)
         )
     }
+}
+
+// =====================================================================
+// Snippets settings page
+// =====================================================================
+
+@Composable
+private fun SnippetsSettingsPage(viewModel: AppViewModel) {
+    val snippets by viewModel.snippets.collectAsState()
+    var showAddDialog by remember { mutableStateOf(false) }
+    var editTarget by remember { mutableStateOf<Snippet?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editCommand by remember { mutableStateOf("") }
+    var editCategory by remember { mutableStateOf("") }
+
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Text(
+            text = "Command Library",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Saved commands you can execute on any connected server.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(modifier = Modifier.weight(1f))
+            Button(onClick = { showAddDialog = true }) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_add),
+                    contentDescription = "Add snippet"
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+
+        if (snippets.isEmpty()) {
+            EmptyStateCard(
+                icon = painterResource(R.drawable.ic_folder_off),
+                title = "No snippets yet",
+                subtitle = "Add your first command to reuse it across servers."
+            )
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(items = snippets, key = { it.id }) { snippet ->
+                    SnippetCard(
+                        snippet = snippet,
+                        onEdit = {
+                            editTarget = snippet
+                            editName = snippet.name
+                            editCommand = snippet.command
+                            editCategory = snippet.category
+                            showAddDialog = true
+                        },
+                        onExecute = { viewModel.executeSnippet(snippet) }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        if (showAddDialog || editTarget != null) {
+            SnippetDialog(
+                onDismiss = {
+                    showAddDialog = false
+                    editTarget = null
+                    editName = ""
+                    editCommand = ""
+                    editCategory = ""
+                },
+                onSave = { name, command, category, variables ->
+                    val snippet = Snippet(
+                        id = editTarget?.id ?: java.util.UUID.randomUUID().toString(),
+                        name = name,
+                        command = command,
+                        category = category,
+                        variables = variables
+                    )
+                    viewModel.saveSnippet(snippet)
+                    showAddDialog = false
+                    editTarget = null
+                    editName = ""
+                    editCommand = ""
+                    editCategory = ""
+                },
+                initialName = editName,
+                initialCommand = editCommand,
+                initialCategory = editCategory,
+                isEditing = editTarget != null
+            )
+        }
+    }
+}
+
+@Composable
+private fun SnippetCard(
+    snippet: Snippet,
+    onEdit: () -> Unit,
+    onExecute: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = snippet.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                if (snippet.isFavorite) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_check_circle),
+                        contentDescription = "Favorite",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Text(
+                text = snippet.command,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(snippet.category)
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (snippet.variables.isNotEmpty()) {
+                    Text(
+                        text = "Variables: ${snippet.variables.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    )
+                }
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_edit),
+                        contentDescription = "Edit snippet",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onExecute,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_send),
+                        contentDescription = "Execute snippet",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+// Tunnels (port forwarding) settings page
+// =====================================================================
+
+@Composable
+private fun TunnelsSettingsPage(
+    connection: com.portpilot.app.data.Connection?,
+    isConnected: Boolean,
+    viewModel: AppViewModel
+) {
+    val tunnels by viewModel.tunnels.collectAsState()
+    val tunnelError by viewModel.tunnelError.collectAsState()
+    var localPort by remember { mutableStateOf("") }
+    var remoteHost by remember { mutableStateOf("localhost") }
+    var remotePort by remember { mutableStateOf("8080") }
+
+    val canAdd = isConnected &&
+        (localPort.toIntOrNull() ?: 0) in 1..65535 &&
+        remoteHost.isNotBlank() &&
+        (remotePort.toIntOrNull() ?: 0) in 1..65535
+
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Text(
+            text = "Port Forwarding & Tunnels",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Forward local ports through your SSH connection to reach remote services.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+
+        if (!isConnected || connection == null) {
+            ConnectionRequiredCard(
+                title = "Connect to a server first",
+                subtitle = "Open a connection from the Hosts screen, then port forwarding will be available here."
+            )
+        } else {
+            AddTunnelCard(
+                connectionName = "${connection.username}@${connection.host}:${connection.port}",
+                localPort = localPort,
+                remoteHost = remoteHost,
+                remotePort = remotePort,
+                onLocalPortChange = { localPort = it.filter(Char::isDigit).take(5) },
+                onRemoteHostChange = { remoteHost = it },
+                onRemotePortChange = { remotePort = it.filter(Char::isDigit).take(5) },
+                canAdd = canAdd,
+                onAdd = {
+                    val lp = localPort.toIntOrNull()
+                    val rp = remotePort.toIntOrNull()
+                    if (lp != null && rp != null) {
+                        viewModel.addTunnel(lp, remoteHost.trim(), rp)
+                        localPort = ""
+                    }
+                },
+                error = tunnelError
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Text(
+                text = "Active Tunnels",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (tunnels.isEmpty()) {
+                EmptyStateCard(
+                    icon = painterResource(R.drawable.ic_wifi_off),
+                    title = "No active tunnels",
+                    subtitle = "Incoming connections to a local port are forwarded to the remote host through the SSH server."
+                )
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(items = tunnels, key = { it.id }) { tunnel ->
+                        TunnelRow(
+                            tunnel = tunnel,
+                            onRemove = { viewModel.removeTunnel(tunnel.id) }
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            AboutTunnelsCard()
+        }
+    }
+}
+
+@Composable
+private fun ConnectionRequiredCard(title: String, subtitle: String) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_wifi_off),
+                contentDescription = null,
+                modifier = Modifier.size(56.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddTunnelCard(
+    connectionName: String,
+    localPort: String,
+    remoteHost: String,
+    remotePort: String,
+    onLocalPortChange: (String) -> Unit,
+    onRemoteHostChange: (String) -> Unit,
+    onRemotePortChange: (String) -> Unit,
+    canAdd: Boolean,
+    onAdd: () -> Unit,
+    error: String?
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Add New Tunnel",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = connectionName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = localPort,
+                    onValueChange = onLocalPortChange,
+                    label = { Text("Local Port") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = remotePort,
+                    onValueChange = onRemotePortChange,
+                    label = { Text("Remote Port") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = remoteHost,
+                onValueChange = onRemoteHostChange,
+                label = { Text("Remote Host") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Button(
+                    onClick = onAdd,
+                    enabled = canAdd
+                ) {
+                    Text("Add Tunnel")
+                }
+            }
+            if (error != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TunnelRow(
+    tunnel: com.portpilot.app.data.Tunnel,
+    onRemove: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "localhost:${tunnel.localPort} → ${tunnel.remoteHost}:${tunnel.remotePort}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (tunnel.isActive) "Active" else "Starting…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (tunnel.isActive) {
+                        MaterialTheme.colorScheme.success
+                    } else {
+                        MaterialTheme.colorScheme.warning
+                    }
+                )
+            }
+            IconButton(onClick = onRemove) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_delete),
+                    contentDescription = "Remove tunnel",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutTunnelsCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "About Port Forwarding",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Local port forwarding creates a secure tunnel from this device to a remote host through the SSH connection. Traffic sent to 127.0.0.1 on the local port reaches the remote host and port via the server.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+// =====================================================================
+// Multi-Server execution settings page
+// =====================================================================
+
+@Composable
+private fun MultiServerSettingsPage(viewModel: AppViewModel) {
+    val connections by viewModel.connections.collectAsState()
+    val executions by viewModel.multiServerExecutions.collectAsState()
+    var commandText by remember { mutableStateOf("") }
+    var selectedServers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showExecutionDialog by remember { mutableStateOf(false) }
+    var execTarget by remember { mutableStateOf<com.portpilot.app.data.MultiServerExecution?>(null) }
+
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Text(
+            text = "Multi-Server Execution",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Run one command on several connected servers at once.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = commandText,
+                onValueChange = { commandText = it },
+                label = { Text("Command to execute on selected servers") },
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+                onClick = {
+                    if (commandText.isNotBlank() && selectedServers.isNotEmpty()) {
+                        viewModel.executeMultiServer(commandText, selectedServers.toList())
+                        commandText = ""
+                        selectedServers = emptySet()
+                    }
+                },
+                enabled = commandText.isNotBlank() && selectedServers.isNotEmpty()
+            ) {
+                Text("Execute")
+            }
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Text(
+            text = "Select Servers (${selectedServers.size} of ${connections.size})",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().height(220.dp)
+        ) {
+            items(connections) { conn ->
+                val isSelected = selectedServers.contains(conn.id)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            selectedServers = if (selectedServers.contains(conn.id)) {
+                                selectedServers - conn.id
+                            } else {
+                                selectedServers + conn.id
+                            }
+                        }
+                        .padding(vertical = 8.dp, horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { checked ->
+                            selectedServers = if (checked) {
+                                selectedServers + conn.id
+                            } else {
+                                selectedServers - conn.id
+                            }
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = conn.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${conn.username}@${conn.host}:${conn.port}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(
+                            if (viewModel.isConnected(conn.id)) R.drawable.ic_check_circle else R.drawable.ic_circle
+                        ),
+                        contentDescription = null,
+                        tint = if (viewModel.isConnected(conn.id)) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Text(
+            text = "Execution History",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (executions.isEmpty()) {
+            Text(
+                text = "No executions yet. Run a command on selected servers.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(executions) { exec ->
+                    MultiServerExecutionCard(exec = exec)
+                }
+            }
+        }
+
+        if (showExecutionDialog && execTarget != null) {
+            ExecutionDialog(
+                exec = execTarget!!,
+                onDismiss = { showExecutionDialog = false; execTarget = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MultiServerExecutionCard(
+    exec: com.portpilot.app.data.MultiServerExecution
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = exec.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = exec.status.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when (exec.status) {
+                        com.portpilot.app.data.MultiServerExecution.MultiServerStatus.COMPLETED -> MaterialTheme.colorScheme.success
+                        com.portpilot.app.data.MultiServerExecution.MultiServerStatus.FAILED -> MaterialTheme.colorScheme.error
+                        com.portpilot.app.data.MultiServerExecution.MultiServerStatus.RUNNING -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            Text(
+                text = exec.command,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(120.dp)
+            ) {
+                items(exec.results) { result ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = result.serverName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.width(120.dp)
+                        )
+                        Text(
+                            text = if (result.success) "✓ Exit: ${result.exitCode}" else "✗ Exit: ${result.exitCode}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            ),
+                            color = if (result.success) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        text = result.output.take(200),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Divider()
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+// Shared dialogs & helpers
+// =====================================================================
+
+@Composable
+private fun ClearDataDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Clear all data?") },
+        text = {
+            Text(
+                "This removes all saved connections, host keys, snippets, alerts, AI configuration, " +
+                    "and resets settings. This cannot be undone."
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+            ) {
+                Text("Clear")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun LicensesDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Open source licenses") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                LicenseEntry("sshj", "Apache License 2.0")
+                LicenseEntry("Bouncy Castle (bcprov / bcpkix / bcutil)", "Bouncy Castle License")
+                LicenseEntry("Kotlin & kotlinx.coroutines", "Apache License 2.0")
+                LicenseEntry("AndroidX (Core, Activity, Lifecycle, DataStore, Biometric)", "Apache License 2.0")
+                LicenseEntry("Jetpack Compose (UI, Foundation, Material3, Runtime)", "Apache License 2.0")
+                LicenseEntry("OkHttp", "Apache License 2.0")
+                LicenseEntry("EdDSA (net.i2p.crypto)", "CC0 1.0")
+                LicenseEntry("asn-one", "Apache License 2.0")
+                LicenseEntry("SLF4J", "MIT License")
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Full license texts are available in each project's repository.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }
 
 @Composable
@@ -362,6 +1242,50 @@ private fun LicenseEntry(name: String, license: String) {
         )
     }
 }
+
+@Composable
+private fun EmptyStateCard(
+    icon: androidx.compose.ui.graphics.painter.Painter,
+    title: String,
+    subtitle: String
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                painter = icon,
+                contentDescription = null,
+                modifier = Modifier.size(56.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+    }
+}
+
+// =====================================================================
+// Main settings section & row helpers
+// =====================================================================
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable () -> Unit) {
@@ -435,14 +1359,11 @@ private fun SettingDropdown(
     var expanded by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(value) }
 
-    // Sync selected with the passed-in value (from ViewModel)
     LaunchedEffect(value) {
         selected = value
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
@@ -525,8 +1446,6 @@ private fun SettingTextField(
     value: String,
     onValueChange: (String) -> Unit
 ) {
-    // Keep the in-progress text locally so typing multi-digit values is not
-    // clobbered by the persisted (clamped) value on every keystroke.
     var text by remember { mutableStateOf(value) }
 
     LaunchedEffect(value) {
@@ -535,9 +1454,7 @@ private fun SettingTextField(
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
@@ -562,4 +1479,123 @@ private fun SettingTextField(
                 }
         )
     }
+}
+
+@Composable
+private fun SnippetDialog(
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, List<String>) -> Unit,
+    initialName: String,
+    initialCommand: String,
+    initialCategory: String,
+    isEditing: Boolean
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var command by remember { mutableStateOf(initialCommand) }
+    var category by remember { mutableStateOf(initialCategory) }
+    var variables by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isEditing) "Edit Snippet" else "New Snippet") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                androidx.compose.material3.TextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                androidx.compose.material3.TextField(
+                    value = command,
+                    onValueChange = { command = it },
+                    label = { Text("Command") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                androidx.compose.material3.TextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("Category") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                androidx.compose.material3.TextField(
+                    value = variables,
+                    onValueChange = { variables = it },
+                    label = { Text("Variables (comma-separated)") },
+                    placeholder = { Text("e.g. server,port") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val varList = variables.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    onSave(name, command, category, varList)
+                },
+                enabled = name.isNotBlank() && command.isNotBlank()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ExecutionDialog(
+    exec: com.portpilot.app.data.MultiServerExecution,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Execution: ${exec.name}") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Status: ${exec.status.name}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Command: ${exec.command}",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                exec.results.forEach { result ->
+                    Text(
+                        text = "${result.serverName}: ${if (result.success) "✓" else "✗"} Exit: ${result.exitCode}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }

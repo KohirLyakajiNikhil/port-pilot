@@ -23,9 +23,9 @@ import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.terminal.TerminalScreen
-import com.portpilot.app.ui.MultiServerScreen
+
 enum class AppScreen {
-    Connections, Terminal, Stats, SFTP, Tunnels, Settings, Snippets, MultiServer, Docker, Lock, Backup
+    Connections, Terminal, Stats, SFTP, Settings, Docker, Lock, Backup
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,10 +59,7 @@ fun AppRoot() {
                     AppScreen.Terminal -> "Terminal"
                     AppScreen.Stats -> "Monitor"
                     AppScreen.SFTP -> "Files"
-                    AppScreen.Tunnels -> "Tunnels"
                     AppScreen.Settings -> "Settings"
-                    AppScreen.Snippets -> "Snippets"
-                    AppScreen.MultiServer -> "Multi-Server"
                     AppScreen.Docker -> "Docker / K8s"
                     AppScreen.Lock -> "Session Lock"
                     AppScreen.Backup -> "Backup"
@@ -156,24 +153,7 @@ fun AppRoot() {
                     modifier = Modifier.padding(padding)
                 )
 
-                AppScreen.Tunnels -> TunnelScreen(
-                    connection = selectedConnection,
-                    isConnected = viewModel.isConnected(selectedConnection?.id ?: ""),
-                    viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
-                )
-
                 AppScreen.Settings -> SettingsScreen(
-                    viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
-                )
-
-                AppScreen.Snippets -> SnippetsScreen(
-                    viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
-                )
-
-                AppScreen.MultiServer -> MultiServerScreen(
                     viewModel = viewModel,
                     modifier = Modifier.padding(padding)
                 )
@@ -382,31 +362,10 @@ fun PortPilotBottomNav(
             colors = itemColors
         )
         NavigationBarItem(
-            icon = { Icon(painter = painterResource(R.drawable.ic_alt_route), contentDescription = "Tunnels") },
-            label = { NavLabel("Tunnels") },
-            selected = selectedScreen == AppScreen.Tunnels,
-            onClick = { onScreenClick(AppScreen.Tunnels) },
-            colors = itemColors
-        )
-        NavigationBarItem(
             icon = { Icon(painter = painterResource(R.drawable.ic_settings), contentDescription = "Settings") },
             label = { NavLabel("Settings") },
             selected = selectedScreen == AppScreen.Settings,
             onClick = { onScreenClick(AppScreen.Settings) },
-            colors = itemColors
-        )
-        NavigationBarItem(
-            icon = { Icon(painter = painterResource(R.drawable.ic_insert_drive_file), contentDescription = "Snippets") },
-            label = { NavLabel("Snippets") },
-            selected = selectedScreen == AppScreen.Snippets,
-            onClick = { onScreenClick(AppScreen.Snippets) },
-            colors = itemColors
-        )
-        NavigationBarItem(
-            icon = { Icon(painter = painterResource(R.drawable.ic_refresh), contentDescription = "Multi-Server") },
-            label = { NavLabel("Multi-Server") },
-            selected = selectedScreen == AppScreen.MultiServer,
-            onClick = { onScreenClick(AppScreen.MultiServer) },
             colors = itemColors
         )
     }
