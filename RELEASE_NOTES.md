@@ -1,5 +1,14 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.4.4 (build 18) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **Files tab crash without active SSH connection** - the SFTP file browser now uses if/else (instead of early return) for Compose slot-table stability, so opening the Files tab without a connected server reliably shows the empty state instead of crashing. All `state.path` accesses are null-safe and SFTP operations are guarded behind connection checks.
+
+---
 ## Port Pilot v1.4.3 (build 17) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk
