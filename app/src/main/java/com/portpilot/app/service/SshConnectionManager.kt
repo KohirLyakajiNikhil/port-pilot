@@ -37,6 +37,7 @@ import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.InputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
@@ -967,28 +968,13 @@ class SshConnectionManager private constructor(private val context: Context) {
             callback(false)
             return
         }
-        scope.launch {
-            val ok = createTunnelBlocking(holder, tunnel)
-            try {
-                withContext(Dispatchers.Main) { callback(ok) }
-            } catch (e: Throwable) {
-                // Callback failure must not crash the app
+        thread(name = "portpilot-tunnel-${tunnel.localPort}", isDaemon = true) {
+            val client = holder.client
+            if (client == null) {
+                Handler(Looper.getMainLooper()).post { callback(false) }
+                return@thread
             }
-        }
-    }
-
-    /**
-     * Runs all blocking socket/SSH work on a background thread with a 10s timeout.
-     * Returns true if the tunnel was successfully created AND the local port
-     * is actually accepting connections. Returns false otherwise.
-     * Never throws — all exceptions are caught internally.
-     */
-    private fun createTunnelBlocking(holder: SessionHolder, tunnel: Tunnel): Boolean {
-        val client = holder.client ?: return false
-        val latch = java.util.concurrent.CountDownLatch(1)
-        var result = false
-
-        val createThread = thread(name = "portpilot-tunnel-create-${tunnel.localPort}", isDaemon = true) {
+            var ok = false
             try {
                 when (tunnel.type) {
                     Tunnel.TunnelType.LOCAL -> {
@@ -996,66 +982,41 @@ class SshConnectionManager private constructor(private val context: Context) {
                         val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
                         val forwarder = client.newLocalPortForwarder(params, serverSocket)
 
-                        // Track whether listen() started successfully or threw immediately
-                        val listenStarted = java.util.concurrent.atomic.AtomicBoolean(false)
-                        val listenError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
-
-                        // Start listener in its own daemon thread — listen() blocks on accept()
+                        // Start listener in its own daemon thread
                         thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
-                            try {
-                                forwarder.listen()
-                                listenStarted.set(true)
-                            } catch (e: Throwable) {
-                                listenError.set(e)
-                                runCatching { serverSocket.close() }
-                            }
+                            runCatching { forwarder.listen() }
+                                .onFailure { runCatching { serverSocket.close() } }
                         }
 
-                        // Wait up to 2s for listen() to start or fail immediately
-                        val listenStartTime = System.currentTimeMillis()
-                        while (System.currentTimeMillis() - listenStartTime < 2000) {
-                            val err = listenError.get()
-                            if (err != null) {
-                                // listen() threw immediately — forwarder failed to start
-                                result = false
-                                runCatching { forwarder.close() }
-                                runCatching { serverSocket.close() }
-                                latch.countDown()
-                                return@thread
-                            }
-                            if (listenStarted.get()) break
-                            Thread.sleep(100)
-                        }
+                        // Brief pause to let listen() start
+                        Thread.sleep(300)
 
-                        // Verify the local port is actually accepting connections
-                        val socket = java.net.Socket()
+                        // Verify the port is actually accepting connections
+                        val testSocket = Socket()
                         try {
-                            socket.connect(java.net.InetSocketAddress("127.0.0.1", tunnel.localPort), 1000)
-                            // TCP connection established — port is listening, tunnel works
-                            result = true
+                            testSocket.connect(InetSocketAddress("127.0.0.1", tunnel.localPort), 500)
+                            ok = true
                             holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
-                        } catch (e: Throwable) {
-                            // Port not accepting connections — tunnel failed
-                            result = false
+                        } catch (e: Exception) {
+                            ok = false
                             runCatching { forwarder.close() }
                             runCatching { serverSocket.close() }
                         } finally {
-                            runCatching { socket.close() }
+                            runCatching { testSocket.close() }
                         }
                     }
-                    Tunnel.TunnelType.REMOTE -> result = true
-                    Tunnel.TunnelType.DYNAMIC -> result = true
+                    Tunnel.TunnelType.REMOTE -> ok = true
+                    Tunnel.TunnelType.DYNAMIC -> ok = true
                 }
+            } catch (e: Exception) {
+                ok = false
             } catch (e: Throwable) {
-                result = false
-            } finally {
-                latch.countDown()
+                ok = false
             }
-        }
 
-        // Wait up to 10s for tunnel creation to complete
-        val completed = latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
-        return if (completed) result else false
+            // Always post result back to Main thread
+            Handler(Looper.getMainLooper()).post { callback(ok) }
+        }
     }
 
     fun removeTunnel(connectionId: String, tunnelId: String) {
