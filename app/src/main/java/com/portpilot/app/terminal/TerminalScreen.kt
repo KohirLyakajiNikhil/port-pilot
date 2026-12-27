@@ -2,12 +2,14 @@ package com.portpilot.app.terminal
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -16,14 +18,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -32,6 +39,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,10 +48,32 @@ import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 import com.portpilot.app.util.PortPilotLog
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 
 const val TERMINAL_ROWS = 24
 const val TERMINAL_COLS = 80
+
+/**
+ * Invisible anchor character kept in the direct-input field. The field is
+ * reset to exactly this character after every keystroke so each input event
+ * produces a small delta (typed chars, or a deletion when the user presses
+ * backspace). The sentinel itself is never sent to the remote shell.
+ */
+private const val INPUT_SENTINEL = '\u200B'
+
+/** Computes what to send for an input-field change: added text and/or DELs. */
+private fun computeInputDelta(old: String, new: String): String {
+    if (old == new) return ""
+    var p = 0
+    val minLen = minOf(old.length, new.length)
+    while (p < minLen && old[p] == new[p]) p++
+    var s = 0
+    while (s < minLen - p && old[old.length - 1 - s] == new[new.length - 1 - s]) s++
+    val removed = old.length - p - s
+    val added = new.substring(p, new.length - s)
+    return if (removed > 0) "\u007F".repeat(removed) + added else added
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,7 +95,6 @@ fun TerminalScreen(
         else -> 14f
     }
 
-    var inputText by remember { mutableStateOf("") }
     var fontSize by remember { mutableStateOf(fontSizeFor(settings.terminalFontSize)) }
     var showToolbar by remember { mutableStateOf(true) }
     var isSplitScreen by remember { mutableStateOf(false) }
@@ -84,18 +114,21 @@ fun TerminalScreen(
         }
     }
 
+    val focusRequester = remember { FocusRequester() }
+    // Focus the direct-input field as soon as the shell is live so the
+    // keyboard opens and every keystroke goes straight to the terminal.
+    LaunchedEffect(shellStarted) {
+        if (shellStarted) {
+            delay(250)
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
     fun sendInput(text: String) {
         if (!isConnected || connection == null) return
         PortPilotLog.d("TerminalUI", "TX: ${text.replace("\n", "\\n").take(120)}")
-        viewModel.sendShellInput(connection.id, text)
-        // The remote PTY echoes typed input, so do not mirror it locally.
-        inputText = ""
-    }
-
-    fun submitInput() {
-        if (inputText.isNotEmpty()) {
-            sendInput(inputText + "\r")
-        }
+        // A PTY expects CR for Enter; convert LF from text input/paste.
+        viewModel.sendShellInput(connection.id, text.replace("\n", "\r"))
     }
 
     fun sendKey(key: Key) {
@@ -112,6 +145,8 @@ fun TerminalScreen(
             Key.DirectionLeft -> sendInput("\u001B[D")
             Key.Home -> sendInput("\u001B[H")
             Key.MoveEnd -> sendInput("\u001B[F")
+            Key.PageUp -> sendInput("\u001B[5~")
+            Key.PageDown -> sendInput("\u001B[6~")
             else -> Unit
         }
     }
@@ -249,22 +284,25 @@ fun TerminalScreen(
         if (showToolbar) {
             ShortcutToolbar(
                 onKey = { key -> sendKey(key) },
-                onCtrlC = { sendInput("\u0003") },
-                onCtrlD = { sendInput("\u0004") },
-                onCtrlL = { sendInput("\u000C") },
-                onCtrlZ = { sendInput("\u001A") }
+                onSequence = { seq -> sendInput(seq) }
             )
         }
 
+        // ---- Direct terminal input (Termux-style) -------------------------------
+        // Every keystroke is forwarded straight to the PTY instead of being
+        // buffered in a line editor, so full-screen apps like nano, vim and
+        // htop behave exactly like they do in a desktop terminal.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 4.dp)
-                .background(MaterialTheme.colorScheme.surface),
+                .background(Color(0xFF0F172A), RoundedCornerShape(10.dp))
+                .clickable(enabled = shellStarted) { runCatching { focusRequester.requestFocus() } },
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = ">",
+                text = "❯",
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 14.sp
@@ -272,49 +310,77 @@ fun TerminalScreen(
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.width(8.dp))
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = { submitInput() },
-                    onDone = { submitInput() },
-                    onGo = { submitInput() }
+            var inputBuffer by remember { mutableStateOf(INPUT_SENTINEL.toString()) }
+            BasicTextField(
+                value = inputBuffer,
+                onValueChange = { new ->
+                    if (!shellStarted || connection == null) return@BasicTextField
+                    // Typed chars arrive appended after the sentinel; a
+                    // backspace deletes the sentinel (new becomes empty).
+                    val delta = when {
+                        new.startsWith(INPUT_SENTINEL) -> new.substring(1)
+                        new.isEmpty() -> "\u007F" // backspace: one DEL per press
+                        else -> computeInputDelta(inputBuffer, new)
+                    }
+                    if (delta.isNotEmpty()) {
+                        sendInput(delta)
+                    }
+                    inputBuffer = INPUT_SENTINEL.toString()
+                },
+                textStyle = TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp,
+                    color = Color.Transparent
                 ),
-                singleLine = true,
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrect = false,
+                    capitalization = KeyboardCapitalization.None,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.None
+                ),
                 modifier = Modifier
-                    .fillMaxWidth()
                     .weight(1f)
+                    .padding(vertical = 10.dp)
+                    .focusRequester(focusRequester)
                     .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
-                            submitInput()
-                            true
-                        } else {
-                            false
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            // Printable chars and backspace flow through
+                            // onValueChange; everything the IME does not
+                            // insert as text is intercepted here.
+                            Key.DirectionUp -> { sendKey(Key.DirectionUp); true }
+                            Key.DirectionDown -> { sendKey(Key.DirectionDown); true }
+                            Key.DirectionLeft -> { sendKey(Key.DirectionLeft); true }
+                            Key.DirectionRight -> { sendKey(Key.DirectionRight); true }
+                            Key.PageUp -> { sendInput("\u001B[5~"); true }
+                            Key.PageDown -> { sendInput("\u001B[6~"); true }
+                            Key.MoveHome -> { sendInput("\u001B[H"); true }
+                            Key.MoveEnd -> { sendInput("\u001B[F"); true }
+                            Key.Escape -> { sendInput("\u001B"); true }
+                            else -> {
+                                // Hardware keyboard Ctrl+letter -> control char
+                                if (event.isCtrlPressed) {
+                                    val letter = when (event.key) {
+                                        Key.A -> 'a'; Key.B -> 'b'; Key.C -> 'c'; Key.D -> 'd'
+                                        Key.E -> 'e'; Key.F -> 'f'; Key.G -> 'g'; Key.H -> 'h'
+                                        Key.K -> 'k'; Key.L -> 'l'; Key.N -> 'n'; Key.O -> 'o'
+                                        Key.P -> 'p'; Key.Q -> 'q'; Key.R -> 'r'; Key.S -> 's'
+                                        Key.T -> 't'; Key.U -> 'u'; Key.V -> 'v'; Key.W -> 'w'
+                                        Key.X -> 'x'; Key.Y -> 'y'; Key.Z -> 'z'
+                                        else -> null
+                                    }
+                                    if (letter != null) {
+                                        sendInput((letter.code - 'a'.code + 1).toChar().toString())
+                                        true
+                                    } else false
+                                } else false
+                            }
                         }
                     },
-                enabled = shellStarted,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color(0xFF1E293B),
-                    unfocusedContainerColor = Color(0xFF0F172A),
-                    focusedTextColor = Color(0xFFFFFFFF),
-                    unfocusedTextColor = Color(0xFFFFFFFF),
-                    disabledContainerColor = Color(0xFF0F172A),
-                    disabledTextColor = Color(0xFF64748B)
-                )
+                enabled = shellStarted
             )
-            Spacer(modifier = Modifier.width(6.dp))
-            IconButton(
-                onClick = { submitInput() },
-                enabled = shellStarted && inputText.isNotEmpty(),
-                modifier = Modifier.size(40.dp)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_send),
-                    contentDescription = "Send",
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
+            Spacer(modifier = Modifier.width(10.dp))
         }
 
         Row(
@@ -563,10 +629,7 @@ private fun TerminalRow(
 @Composable
 private fun ShortcutToolbar(
     onKey: (Key) -> Unit,
-    onCtrlC: () -> Unit,
-    onCtrlD: () -> Unit,
-    onCtrlL: () -> Unit,
-    onCtrlZ: () -> Unit
+    onSequence: (String) -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
@@ -578,15 +641,27 @@ private fun ShortcutToolbar(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             ShortcutButton(label = "ESC", onClick = { onKey(Key.Escape) })
-            ShortcutButton(label = "CTRL+C", onClick = onCtrlC)
+            ShortcutButton(label = "CTRL+C", onClick = { onSequence("\u0003") })
+            ShortcutButton(label = "CTRL+X", onClick = { onSequence("\u0018") }) // nano: exit
+            ShortcutButton(label = "CTRL+O", onClick = { onSequence("\u000F") }) // nano: save
+            ShortcutButton(label = "CTRL+W", onClick = { onSequence("\u0017") }) // nano: search
+            ShortcutButton(label = "CTRL+K", onClick = { onSequence("\u000B") }) // nano: cut line
+            ShortcutButton(label = "CTRL+U", onClick = { onSequence("\u0015") }) // nano: uncut
+            ShortcutButton(label = "CTRL+G", onClick = { onSequence("\u0007") }) // nano: help
             ShortcutButton(label = "TAB", onClick = { onKey(Key.Tab) })
             ShortcutButton(label = "↑", onClick = { onKey(Key.DirectionUp) })
             ShortcutButton(label = "↓", onClick = { onKey(Key.DirectionDown) })
             ShortcutButton(label = "←", onClick = { onKey(Key.DirectionLeft) })
             ShortcutButton(label = "→", onClick = { onKey(Key.DirectionRight) })
-            ShortcutButton(label = "CTRL+D", onClick = onCtrlD)
-            ShortcutButton(label = "CTRL+L", onClick = onCtrlL)
-            ShortcutButton(label = "CTRL+Z", onClick = onCtrlZ)
+            ShortcutButton(label = "PGUP", onClick = { onSequence("\u001B[5~") })
+            ShortcutButton(label = "PGDN", onClick = { onSequence("\u001B[6~") })
+            ShortcutButton(label = "HOME", onClick = { onSequence("\u001B[H") })
+            ShortcutButton(label = "END", onClick = { onSequence("\u001B[F") })
+            ShortcutButton(label = "CTRL+A", onClick = { onSequence("\u0001") })
+            ShortcutButton(label = "CTRL+E", onClick = { onSequence("\u0005") })
+            ShortcutButton(label = "CTRL+D", onClick = { onSequence("\u0004") })
+            ShortcutButton(label = "CTRL+L", onClick = { onSequence("\u000C") })
+            ShortcutButton(label = "CTRL+Z", onClick = { onSequence("\u001A") })
             ShortcutButton(label = "BS", onClick = { onKey(Key.Backspace) })
             ShortcutButton(label = "DEL", onClick = { onKey(Key.Delete) })
         }
