@@ -105,6 +105,12 @@ class TerminalModel(rows: Int, cols: Int) {
     // from typed input.
     var bracketedPaste: Boolean = false
 
+    // DECCKM (CSI ?1h/l) and DECPAM/DECPNM (ESC = / ESC >): when true, the app
+    // expects Application cursor-key sequences — arrows as ESC O A/B/C/D and
+    // Home/End as ESC O H/F — instead of the normal ESC [ A form. nano, vim
+    // and less enable this via smkx while they run.
+    var applicationCursor: Boolean = false
+
     // Scrollback buffer — stores immutable copies of lines that scroll off the
     // top of the screen. Kept as snapshots (never mutated in place) so the
     // display list can reference them without copying the whole history on
@@ -581,6 +587,7 @@ class TerminalModel(rows: Int, cols: Int) {
         insertMode = false
         cursorHidden = false
         bracketedPaste = false
+        applicationCursor = false
         currentAttrs = AnsiColor()
         clearSelection()
         clearSearch()
@@ -805,13 +812,21 @@ class AnsiParser {
             AnsiState.ESCAPE -> {
                 when (char) {
                     '[' -> state = AnsiState.CSI
-                    'c' -> model.reset()
-                    'D' -> model.index()
-                    'E' -> model.nextLine()
-                    'H' -> model.moveCursorTo(0, 0)
-                    'M' -> model.reverseIndex()
-                    '7' -> model.saveCursor()
-                    '8' -> model.restoreCursor()
+                    // Every other two-character escape sequence is complete
+                    // once this final byte is processed — the state MUST
+                    // return to NORMAL, otherwise the parser stays stuck in
+                    // ESCAPE and the following output is misread as escape
+                    // codes (this produced the "gibberish" after nano's
+                    // ESC 7 / ESC M sequences).
+                    'c' -> { model.reset(); state = AnsiState.NORMAL }
+                    'D' -> { model.index(); state = AnsiState.NORMAL }
+                    'E' -> { model.nextLine(); state = AnsiState.NORMAL }
+                    'H' -> { model.moveCursorTo(0, 0); state = AnsiState.NORMAL }
+                    'M' -> { model.reverseIndex(); state = AnsiState.NORMAL }
+                    '7' -> { model.saveCursor(); state = AnsiState.NORMAL }
+                    '8' -> { model.restoreCursor(); state = AnsiState.NORMAL }
+                    '=' -> { model.applicationCursor = true; state = AnsiState.NORMAL } // DECPAM
+                    '>' -> { model.applicationCursor = false; state = AnsiState.NORMAL } // DECPNM
                     else -> state = AnsiState.NORMAL
                 }
                 params.clear()
@@ -1004,7 +1019,7 @@ class AnsiParser {
                         if (privateMode) {
                             for (p in params) {
                                 when (p) {
-                                    1 -> Unit // cursor keys mode: application/normal — ignored
+                                    1 -> model.applicationCursor = enabled // DECCKM
                                     6 -> Unit // origin mode: relative/absolute — ignored
                                     7 -> model.wrapMode = enabled // DECAWM auto-wrap
                                     12 -> Unit // cursor blink — ignored

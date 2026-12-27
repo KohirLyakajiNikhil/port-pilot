@@ -2,6 +2,7 @@ package com.portpilot.app.terminal
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -131,6 +132,16 @@ fun TerminalScreen(
         viewModel.sendShellInput(connection.id, text.replace("\n", "\r"))
     }
 
+    /**
+     * Builds a cursor-key sequence in the form the remote app currently
+     * expects. Full-screen apps (nano, vim, less) enable Application cursor
+     * mode (DECCKM) and then require ESC O A/B/C/D for arrows and ESC O H/F
+     * for Home/End; the plain shell expects ESC [ A/B/C/D. Sending the wrong
+     * form makes the app see garbage instead of cursor movement.
+     */
+    fun cursorSeq(final: Char): String =
+        if (model.applicationCursor) "\u001BO$final" else "\u001B[$final"
+
     fun sendKey(key: Key) {
         if (!isConnected || connection == null) return
         when (key) {
@@ -139,12 +150,12 @@ fun TerminalScreen(
             Key.Escape -> sendInput("\u001B")
             Key.Backspace -> sendInput("\u007F")
             Key.Delete -> sendInput("\u001B[3~")
-            Key.DirectionUp -> sendInput("\u001B[A")
-            Key.DirectionDown -> sendInput("\u001B[B")
-            Key.DirectionRight -> sendInput("\u001B[C")
-            Key.DirectionLeft -> sendInput("\u001B[D")
-            Key.Home -> sendInput("\u001B[H")
-            Key.MoveEnd -> sendInput("\u001B[F")
+            Key.DirectionUp -> sendInput(cursorSeq('A'))
+            Key.DirectionDown -> sendInput(cursorSeq('B'))
+            Key.DirectionRight -> sendInput(cursorSeq('C'))
+            Key.DirectionLeft -> sendInput(cursorSeq('D'))
+            Key.Home -> sendInput(cursorSeq('H'))
+            Key.MoveEnd -> sendInput(cursorSeq('F'))
             Key.PageUp -> sendInput("\u001B[5~")
             Key.PageDown -> sendInput("\u001B[6~")
             else -> Unit
@@ -240,7 +251,15 @@ fun TerminalScreen(
         // PTY match the actual area on the phone (including while the keyboard
         // is open), instead of forcing every line to wrap at 80 columns.
         BoxWithConstraints(
-            modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xFF000000))
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(Color(0xFF000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = shellStarted
+                ) { runCatching { focusRequester.requestFocus() } }
         ) {
             val paneWidthDp = if (isSplitScreen) maxWidth.value / 2f else maxWidth.value
             val viewportHeightDp = maxHeight.value
@@ -279,37 +298,13 @@ fun TerminalScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-        }
 
-        if (showToolbar) {
-            ShortcutToolbar(
-                onKey = { key -> sendKey(key) },
-                onSequence = { seq -> sendInput(seq) }
-            )
-        }
-
-        // ---- Direct terminal input (Termux-style) -------------------------------
-        // Every keystroke is forwarded straight to the PTY instead of being
-        // buffered in a line editor, so full-screen apps like nano, vim and
-        // htop behave exactly like they do in a desktop terminal.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-                .background(Color(0xFF0F172A), RoundedCornerShape(10.dp))
-                .clickable(enabled = shellStarted) { runCatching { focusRequester.requestFocus() } },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "❯",
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 14.sp
-                ),
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(modifier = Modifier.width(8.dp))
+            // ---- Direct terminal input (Termux-style) ---------------------------
+            // The whole terminal surface is the keyboard target: tapping it
+            // focuses an invisible field, and every keystroke is forwarded
+            // straight to the PTY. The remote app echoes what you type, so
+            // there is no local text box — backspace, paste, arrows and Ctrl
+            // keys act on the app running in the terminal (nano, vim, htop…).
             var inputBuffer by remember { mutableStateOf(INPUT_SENTINEL.toString()) }
             BasicTextField(
                 value = inputBuffer,
@@ -329,10 +324,10 @@ fun TerminalScreen(
                 },
                 textStyle = TextStyle(
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 14.sp,
+                    fontSize = 1.sp,
                     color = Color.Transparent
                 ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                cursorBrush = SolidColor(Color.Transparent),
                 keyboardOptions = KeyboardOptions(
                     autoCorrect = false,
                     capitalization = KeyboardCapitalization.None,
@@ -340,8 +335,8 @@ fun TerminalScreen(
                     imeAction = ImeAction.None
                 ),
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 10.dp)
+                    .size(1.dp)
+                    .align(Alignment.BottomStart)
                     .focusRequester(focusRequester)
                     .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -380,8 +375,16 @@ fun TerminalScreen(
                     },
                 enabled = shellStarted
             )
-            Spacer(modifier = Modifier.width(10.dp))
         }
+
+        if (showToolbar) {
+            ShortcutToolbar(
+                onKey = { key -> sendKey(key) },
+                onSequence = { seq -> sendInput(seq) }
+            )
+        }
+
+
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),

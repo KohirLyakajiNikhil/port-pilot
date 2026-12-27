@@ -160,6 +160,25 @@ class AnsiParserNewSeqTest {
     }
 
     @Test
+    fun `application cursor mode DECCKM toggles with CSI 1 h l and ESC equals`() {
+        val model = TerminalModel(5, 10)
+        val parser = AnsiParser()
+        assertFalse(model.applicationCursor)
+        // CSI ? 1 h — ncurses smkx enables application cursor keys
+        feed(parser, model, "\u001B[?1h")
+        assertTrue(model.applicationCursor)
+        // ESC > — numeric keypad mode disables it
+        feed(parser, model, "\u001B>")
+        assertFalse(model.applicationCursor)
+        // ESC = — application keypad mode enables it
+        feed(parser, model, "\u001B=")
+        assertTrue(model.applicationCursor)
+        // CSI ? 1 l — rmkx disables it
+        feed(parser, model, "\u001B[?1l")
+        assertFalse(model.applicationCursor)
+    }
+
+    @Test
     fun `bracketed paste mode toggles with CSI 2004 h l`() {
         val model = TerminalModel(5, 10)
         val parser = AnsiParser()
