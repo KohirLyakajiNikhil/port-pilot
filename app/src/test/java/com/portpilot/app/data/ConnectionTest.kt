@@ -1,12 +1,12 @@
 package com.portpilot.app.data
 
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertEquals
-import org.junit.jupiter.api.assertFalse
-import org.junit.jupiter.api.assertNotNull
-import org.junit.jupiter.api.assertNull
-import org.junit.jupiter.api.assertThrows
-import org.junit.jupiter.api.assertTrue
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 
 class ConnectionTest {
 
@@ -53,7 +53,7 @@ class ConnectionTest {
             authMethod = Connection.AuthMethod.PASSWORD
         )
         assertEquals("Default", conn.group)
-        assertEquals(emptyList(), conn.tags)
+        assertEquals(emptyList<String>(), conn.tags)
         assertFalse(conn.isFavorite)
         assertEquals(15, conn.connectTimeoutSeconds)
         assertEquals(30, conn.keepAliveSeconds)

@@ -96,6 +96,15 @@ class TerminalModel(rows: Int, cols: Int) {
     private var altScreen = Array(rows) { Array(cols) { TerminalCell() } }
     var currentAttrs = AnsiColor()
 
+    // Saved cursor position for ESC 7 / ESC 8 and CSI s / CSI u
+    private var savedCursorRow: Int = 0
+    private var savedCursorCol: Int = 0
+
+    // DEC private mode: bracketed paste (CSI ?2004h). When active, pasted text
+    // should be wrapped in ESC[200~ ... ESC[201~ so the app can tell it apart
+    // from typed input.
+    var bracketedPaste: Boolean = false
+
     // Scrollback buffer — stores immutable copies of lines that scroll off the
     // top of the screen. Kept as snapshots (never mutated in place) so the
     // display list can reference them without copying the whole history on
@@ -235,6 +244,43 @@ class TerminalModel(rows: Int, cols: Int) {
     }
 
     fun writeChar(char: Char) {
+        // Control characters are handled here so that direct callers
+        // (writeString, error messages, tests) get proper cursor behavior
+        // instead of writing a literal control-character glyph. The parser
+        // handles these too for its own path and only forwards printable
+        // chars (code >= 32) to writeChar, so there is no double handling.
+        when (char) {
+            '\n' -> {
+                cursorCol = 0
+                cursorRow++
+                if (cursorRow > scrollRegionBottom) {
+                    scrollUp()
+                    cursorRow = scrollRegionBottom
+                }
+                return
+            }
+            '\r' -> {
+                cursorCol = 0
+                return
+            }
+            '\t' -> {
+                cursorCol = ((cursorCol / 8) + 1) * 8
+                if (cursorCol >= cols) {
+                    cursorCol = 0
+                    cursorRow++
+                    if (cursorRow > scrollRegionBottom) {
+                        scrollUp()
+                        cursorRow = scrollRegionBottom
+                    }
+                }
+                return
+            }
+            '\b' -> {
+                cursorCol = (cursorCol - 1).coerceAtLeast(0)
+                return
+            }
+        }
+
         if (cursorRow < 0 || cursorRow >= rows || cursorCol < 0 || cursorCol >= cols) return
 
         val cell = cells[cursorRow][cursorCol]
@@ -357,6 +403,188 @@ class TerminalModel(rows: Int, cols: Int) {
 
     fun setCursorVisibility(visible: Boolean) {
         cursorHidden = !visible
+    }
+
+    // ------------------------------------------------------------------ cursor save/restore
+
+    fun saveCursor() {
+        savedCursorRow = cursorRow
+        savedCursorCol = cursorCol
+    }
+
+    fun restoreCursor() {
+        cursorRow = savedCursorRow.coerceIn(0, rows - 1)
+        cursorCol = savedCursorCol.coerceIn(0, cols - 1)
+    }
+
+    // ------------------------------------------------------------------ erase modes
+
+    /** CSI 0 J / ESC[ J — clear from cursor to end of screen. */
+    fun clearScreenToEnd() {
+        for (c in cursorCol until cols) {
+            cells[cursorRow][c].clear()
+        }
+        for (r in (cursorRow + 1) until rows) {
+            for (cell in cells[r]) cell.clear()
+        }
+        updateScreen()
+    }
+
+    /** CSI 1 J — clear from start of screen to cursor. */
+    fun clearScreenToStart() {
+        for (r in 0 until cursorRow) {
+            for (cell in cells[r]) cell.clear()
+        }
+        for (c in 0..cursorCol) {
+            cells[cursorRow][c].clear()
+        }
+        updateScreen()
+    }
+
+    /** CSI 0 K / ESC[ K — clear from cursor to end of line. */
+    fun clearLineToEnd() {
+        for (c in cursorCol until cols) {
+            cells[cursorRow][c].clear()
+        }
+        updateScreen()
+    }
+
+    /** CSI 1 K — clear from start of line to cursor. */
+    fun clearLineToStart() {
+        for (c in 0..cursorCol) {
+            cells[cursorRow][c].clear()
+        }
+        updateScreen()
+    }
+
+    /** CSI n X — erase n characters from the cursor (replace with blanks). */
+    fun eraseChars(count: Int) {
+        val end = (cursorCol + count).coerceAtMost(cols)
+        for (c in cursorCol until end) {
+            cells[cursorRow][c].clear()
+        }
+        updateScreen()
+    }
+
+    // ------------------------------------------------------------------ cursor positioning
+
+    /** CSI n G — move cursor to column n (1-based). */
+    fun cursorToColumn(col: Int) {
+        cursorCol = (col - 1).coerceIn(0, cols - 1)
+    }
+
+    /** CSI n d — move cursor to row n (1-based), column unchanged. */
+    fun cursorToRow(row: Int) {
+        cursorRow = (row - 1).coerceIn(0, rows - 1)
+    }
+
+    /** CSI n E — move to the beginning of the line n rows down. */
+    fun cursorNextLine(n: Int) {
+        cursorCol = 0
+        cursorRow = (cursorRow + n).coerceAtMost(rows - 1)
+    }
+
+    /** CSI n F — move to the beginning of the line n rows up. */
+    fun cursorPrevLine(n: Int) {
+        cursorCol = 0
+        cursorRow = (cursorRow - n).coerceAtLeast(0)
+    }
+
+    // ------------------------------------------------------------------ line insert/delete
+
+    /** CSI n L — insert n blank lines at the cursor row, shifting down within the scroll region. */
+    fun insertLines(n: Int) {
+        val row = cursorRow.coerceIn(scrollRegionTop, scrollRegionBottom)
+        for (i in 0 until n) {
+            for (j in scrollRegionBottom downTo row + 1) {
+                cells[j] = cells[j - 1].copyOf()
+            }
+            for (cell in cells[row]) cell.clear()
+        }
+        updateScreen()
+    }
+
+    /** CSI n M — delete n lines at the cursor row, shifting up within the scroll region. */
+    fun deleteLines(n: Int) {
+        val row = cursorRow.coerceIn(scrollRegionTop, scrollRegionBottom)
+        for (i in 0 until n) {
+            for (j in row until scrollRegionBottom) {
+                cells[j] = cells[j + 1].copyOf()
+            }
+            for (cell in cells[scrollRegionBottom]) cell.clear()
+        }
+        updateScreen()
+    }
+
+    // ------------------------------------------------------------------ region scroll (SU/SD)
+
+    /** CSI n S — scroll the region up n lines (top lines are lost, no scrollback capture). */
+    fun scrollRegionUp(n: Int) {
+        for (i in 0 until n) {
+            for (j in scrollRegionTop until scrollRegionBottom) {
+                cells[j] = cells[j + 1].copyOf()
+            }
+            for (cell in cells[scrollRegionBottom]) cell.clear()
+        }
+        updateScreen()
+    }
+
+    /** CSI n T — scroll the region down n lines (bottom lines are lost). */
+    fun scrollRegionDown(n: Int) {
+        for (i in 0 until n) {
+            for (j in scrollRegionBottom downTo scrollRegionTop + 1) {
+                cells[j] = cells[j - 1].copyOf()
+            }
+            for (cell in cells[scrollRegionTop]) cell.clear()
+        }
+        updateScreen()
+    }
+
+    // ------------------------------------------------------------------ line/screen control
+
+    /** ESC D (Index) — move cursor down one line; scroll the region if at the bottom. */
+    fun index() {
+        if (cursorRow == scrollRegionBottom) {
+            scrollUp()
+        } else {
+            cursorRow++
+        }
+    }
+
+    /** ESC M (Reverse Index) — move cursor up one line; scroll the region down if at the top. */
+    fun reverseIndex() {
+        if (cursorRow == scrollRegionTop) {
+            scrollRegionDown(1)
+        } else {
+            cursorRow--
+        }
+    }
+
+    /** ESC E (Next Line) — carriage return + index. */
+    fun nextLine() {
+        cursorCol = 0
+        index()
+    }
+
+    /** ESC c (Full Reset) — restore power-on state. */
+    fun reset() {
+        if (alternateScreen) enableAlternateScreen(false)
+        clearScrollback()
+        for (row in cells) {
+            for (cell in row) cell.clear()
+        }
+        cursorRow = 0
+        cursorCol = 0
+        scrollRegionTop = 0
+        scrollRegionBottom = rows - 1
+        wrapMode = true
+        insertMode = false
+        cursorHidden = false
+        bracketedPaste = false
+        currentAttrs = AnsiColor()
+        clearSelection()
+        clearSearch()
+        updateScreen()
     }
 
     fun enableAlternateScreen(enable: Boolean) {
@@ -535,11 +763,22 @@ class AnsiParser {
     private val params = mutableListOf<Int>()
     private val intermediate = mutableListOf<Char>()
 
+    /** True while parsing a DEC private sequence (after '?'), e.g. ESC[?1049h. */
+    private var privateMode = false
+
+    /**
+     * Optional callback for Device Status Report (CSI 6 n): invoked with the
+     * 1-based cursor row/col so the caller can send back ESC[{row};{col}R.
+     * Vim and other apps wait for this response and can hang without it.
+     */
+    var cursorPositionReporter: ((row: Int, col: Int) -> Unit)? = null
+
     fun feed(char: Char, model: TerminalModel) {
         when (state) {
             AnsiState.NORMAL -> {
                 if (char == '\u001B') {
                     state = AnsiState.ESCAPE
+                    privateMode = false
                 } else if (char == '\n') {
                     model.cursorRow++
                     if (model.cursorRow > model.scrollRegionBottom) {
@@ -566,40 +805,60 @@ class AnsiParser {
             AnsiState.ESCAPE -> {
                 when (char) {
                     '[' -> state = AnsiState.CSI
-                    'c' -> model.clearScreen()
+                    'c' -> model.reset()
+                    'D' -> model.index()
+                    'E' -> model.nextLine()
                     'H' -> model.moveCursorTo(0, 0)
-                    'M' -> model.clearLine(model.cursorRow)
-                    'L' -> {
-                        for (i in model.scrollRegionBottom downTo model.cursorRow + 1) {
-                            model.cells[i] = model.cells[i - 1].copyOf()
-                        }
-                        model.clearLine(model.cursorRow)
-                        model.updateScreen()
-                    }
+                    'M' -> model.reverseIndex()
+                    '7' -> model.saveCursor()
+                    '8' -> model.restoreCursor()
                     else -> state = AnsiState.NORMAL
                 }
                 params.clear()
                 intermediate.clear()
+                privateMode = false
             }
             AnsiState.CSI -> {
                 when (char) {
-                    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> state = AnsiState.CSI_PARAM
-                    '?' -> state = AnsiState.CSI_PARAM
-                    ';' -> state = AnsiState.CSI_PARAM
+                    // The first digit/semicolon of a parameter sequence must be
+                    // recorded here — otherwise ESC[2A would lose the "2" and
+                    // every parameterized sequence (cursor moves, SGR colors,
+                    // erase modes, cursor positioning) would silently use the
+                    // default value instead.
+                    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
+                        params.add(char.code - '0'.code)
+                        state = AnsiState.CSI_PARAM
+                    }
+                    '?' -> { privateMode = true; state = AnsiState.CSI_PARAM }
+                    ';' -> {
+                        params.add(0)
+                        state = AnsiState.CSI_PARAM
+                    }
                     'A' -> { model.moveCursorUp(1); state = AnsiState.NORMAL }
                     'B' -> { model.moveCursorDown(1); state = AnsiState.NORMAL }
                     'C' -> { model.moveCursorForward(1); state = AnsiState.NORMAL }
                     'D' -> { model.moveCursorBackward(1); state = AnsiState.NORMAL }
+                    'E' -> { model.cursorNextLine(1); state = AnsiState.NORMAL }
+                    'F' -> { model.cursorPrevLine(1); state = AnsiState.NORMAL }
+                    'G' -> { model.cursorToColumn(1); state = AnsiState.NORMAL }
                     'H' -> { model.moveCursorTo(0, 0); state = AnsiState.NORMAL }
-                    'J' -> { model.clearScreen(); state = AnsiState.NORMAL }
-                    'K' -> { model.clearLine(model.cursorRow); state = AnsiState.NORMAL }
+                    'J' -> { model.clearScreenToEnd(); state = AnsiState.NORMAL }
+                    'K' -> { model.clearLineToEnd(); state = AnsiState.NORMAL }
+                    'L' -> { model.insertLines(1); state = AnsiState.NORMAL }
+                    'M' -> { model.deleteLines(1); state = AnsiState.NORMAL }
+                    'P' -> { model.deleteChars(1); state = AnsiState.NORMAL }
+                    '@' -> { model.insertChars(1); state = AnsiState.NORMAL }
+                    'X' -> { model.eraseChars(1); state = AnsiState.NORMAL }
+                    'S' -> { model.scrollRegionUp(1); state = AnsiState.NORMAL }
+                    'T' -> { model.scrollRegionDown(1); state = AnsiState.NORMAL }
                     'm' -> { state = AnsiState.NORMAL }
                     'f' -> state = AnsiState.NORMAL
+                    'd' -> { model.cursorToRow(1); state = AnsiState.NORMAL }
                     'c' -> { state = AnsiState.NORMAL }
                     'n' -> { state = AnsiState.NORMAL }
                     'l', 'h' -> state = AnsiState.NORMAL
-                    's' -> { state = AnsiState.NORMAL }
-                    'u' -> { state = AnsiState.NORMAL }
+                    's' -> { model.saveCursor(); state = AnsiState.NORMAL }
+                    'u' -> { model.restoreCursor(); state = AnsiState.NORMAL }
                     else -> state = AnsiState.NORMAL
                 }
                 intermediate.clear()
@@ -635,6 +894,21 @@ class AnsiParser {
                         model.moveCursorBackward(n.coerceAtLeast(1))
                         state = AnsiState.NORMAL
                     }
+                    'E' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.cursorNextLine(n.coerceAtLeast(1))
+                        state = AnsiState.NORMAL
+                    }
+                    'F' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.cursorPrevLine(n.coerceAtLeast(1))
+                        state = AnsiState.NORMAL
+                    }
+                    'G' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.cursorToColumn(n)
+                        state = AnsiState.NORMAL
+                    }
                     'H' -> {
                         val row = params.getOrNull(0) ?: 0
                         val col = params.getOrNull(1) ?: 0
@@ -647,22 +921,63 @@ class AnsiParser {
                         model.moveCursorTo(row.coerceAtLeast(1) - 1, col.coerceAtLeast(1) - 1)
                         state = AnsiState.NORMAL
                     }
+                    'd' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.cursorToRow(n)
+                        state = AnsiState.NORMAL
+                    }
                     'J' -> {
                         val n = params.lastOrNull() ?: 0
                         when (n) {
-                            0 -> model.clearScreen()
-                            1 -> model.clearScreen()
+                            0 -> model.clearScreenToEnd()
+                            1 -> model.clearScreenToStart()
                             2 -> model.clearScreen()
+                            3 -> model.clearScrollback()
                         }
                         state = AnsiState.NORMAL
                     }
                     'K' -> {
                         val n = params.lastOrNull() ?: 0
                         when (n) {
-                            0 -> model.clearLine(model.cursorRow)
-                            1 -> model.clearLine(model.cursorRow)
+                            0 -> model.clearLineToEnd()
+                            1 -> model.clearLineToStart()
                             2 -> model.clearLine(model.cursorRow)
                         }
+                        state = AnsiState.NORMAL
+                    }
+                    'L' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.insertLines(n.coerceAtLeast(1))
+                        state = AnsiState.NORMAL
+                    }
+                    'M' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.deleteLines(n.coerceAtLeast(1))
+                        state = AnsiState.NORMAL
+                    }
+                    'P' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.deleteChars(n.coerceAtLeast(1))
+                        state = AnsiState.NORMAL
+                    }
+                    '@' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.insertChars(n.coerceAtLeast(1))
+                        state = AnsiState.NORMAL
+                    }
+                    'X' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.eraseChars(n.coerceAtLeast(1))
+                        state = AnsiState.NORMAL
+                    }
+                    'S' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.scrollRegionUp(n.coerceAtLeast(1))
+                        state = AnsiState.NORMAL
+                    }
+                    'T' -> {
+                        val n = params.lastOrNull() ?: 1
+                        model.scrollRegionDown(n.coerceAtLeast(1))
                         state = AnsiState.NORMAL
                     }
                     'm' -> {
@@ -675,15 +990,47 @@ class AnsiParser {
                         model.setScrollRegion(top.coerceAtLeast(1) - 1, bottom.coerceAtLeast(1) - 1)
                         state = AnsiState.NORMAL
                     }
+                    'n' -> {
+                        // Device Status Report. CSI 6 n = report cursor position;
+                        // the caller answers with ESC[{row};{col}R.
+                        val n = params.lastOrNull() ?: 0
+                        if (n == 6) {
+                            cursorPositionReporter?.invoke(model.cursorRow + 1, model.cursorCol + 1)
+                        }
+                        state = AnsiState.NORMAL
+                    }
                     'h', 'l' -> {
-                        if (params.contains(25)) {
-                            model.setCursorVisibility(char == 'h')
+                        val enabled = char == 'h'
+                        if (privateMode) {
+                            for (p in params) {
+                                when (p) {
+                                    1 -> Unit // cursor keys mode: application/normal — ignored
+                                    6 -> Unit // origin mode: relative/absolute — ignored
+                                    7 -> model.wrapMode = enabled // DECAWM auto-wrap
+                                    12 -> Unit // cursor blink — ignored
+                                    25 -> model.setCursorVisibility(enabled) // DECTCEM
+                                    47, 1047, 1049 -> {
+                                        // Alternate screen buffer. 1049 also clears it.
+                                        model.enableAlternateScreen(enabled)
+                                        if (enabled && p == 1049) model.clearScreen()
+                                    }
+                                    2004 -> model.bracketedPaste = enabled
+                                    else -> Unit
+                                }
+                            }
+                        } else {
+                            // ANSI modes (no '?'): 4 = insert mode, 7 = auto-wrap
+                            if (params.contains(4)) model.insertMode = enabled
+                            if (params.contains(7)) model.wrapMode = enabled
                         }
                         state = AnsiState.NORMAL
                     }
                     else -> state = AnsiState.NORMAL
                 }
                 intermediate.clear()
+                // NOTE: privateMode is intentionally NOT reset here — it must
+                // survive across parameter digits until the final byte ('h',
+                // 'l', etc.). It is reset when the next sequence starts (ESC).
             }
             AnsiState.CSI_INTERMEDIATE -> {
                 intermediate.add(char)

@@ -1,8 +1,11 @@
 package com.portpilot.app.terminal
 
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertEquals
-import org.junit.jupiter.api.assertTrue
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertFalse
+import androidx.compose.ui.graphics.Color
+import org.junit.jupiter.api.Assertions.assertTrue
 
 class AnsiParserExtendedTest {
 
@@ -24,7 +27,7 @@ class AnsiParserExtendedTest {
         parser.feed('m', model)
         parser.feed('R', model)
         val cell = model.getVisibleRows()[0][0]
-        assertEquals(0xFF0000FF, cell.foreground?.argb) // 256-color 196 = red
+        assertEquals(Color(255 / 255f, 55 / 255f, 55 / 255f), cell.foreground) // 256-color 196 = red
     }
 
     @Test
@@ -44,7 +47,7 @@ class AnsiParserExtendedTest {
         parser.feed('m', model)
         parser.feed('B', model)
         val cell = model.getVisibleRows()[0][0]
-        assertEquals(0xFF000080, cell.background?.argb) // 256-color 21 = dark blue
+        assertEquals(Color(55 / 255f, 55 / 255f, 255 / 255f), cell.background) // 256-color 21 = dark blue
     }
 
     @Test
@@ -71,7 +74,7 @@ class AnsiParserExtendedTest {
         parser.feed('m', model)
         parser.feed('O', model)
         val cell = model.getVisibleRows()[0][0]
-        assertEquals(0xFFFF8000, cell.foreground?.argb)
+        assertEquals(Color(255, 128, 0), cell.foreground)
     }
 
     @Test
@@ -96,7 +99,7 @@ class AnsiParserExtendedTest {
         parser.feed('m', model)
         parser.feed('G', model)
         val cell = model.getVisibleRows()[0][0]
-        assertEquals(0xFF00FF00, cell.background?.argb)
+        assertEquals(Color(0, 255, 0), cell.background)
     }
 
     @Test

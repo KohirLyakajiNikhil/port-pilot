@@ -1,12 +1,12 @@
 package com.portpilot.app.data
 
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertEquals
-import org.junit.jupiter.api.assertFalse
-import org.junit.jupiter.api.assertNotEquals
-import org.junit.jupiter.api.assertNull
-import org.junit.jupiter.api.assertThrows
-import org.junit.jupiter.api.assertTrue
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 
 class CredentialCipherTest {
 

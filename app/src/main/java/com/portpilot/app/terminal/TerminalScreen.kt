@@ -174,11 +174,19 @@ fun TerminalScreen(
             }
             IconButton(
                 onClick = {
-                    // Paste clipboard content directly to the SSH shell
+                    // Paste clipboard content directly to the SSH shell.
+                    // If the remote app enabled bracketed paste (CSI ?2004h),
+                    // wrap the text in ESC[200~ ... ESC[201~ so it is delivered
+                    // as a paste rather than a stream of keystrokes.
                     if (isConnected && connection != null) {
                         val clip = clipboard.getText()
                         if (clip != null) {
-                            sendInput(clip.text)
+                            val text = clip.text
+                            if (model.bracketedPaste) {
+                                sendInput("\u001B[200~$text\u001B[201~")
+                            } else {
+                                sendInput(text)
+                            }
                         }
                     }
                 },
@@ -374,7 +382,10 @@ private fun TerminalDisplay(
 
     // While the user is reading history, do not yank the view back to the
     // prompt on new output. Follow the tail again once they scroll to the end.
-    LaunchedEffect(listState) {
+    // Full-screen apps (nano/vim/htop) use the alternate screen buffer, which
+    // is a fixed viewport: never auto-scroll or follow it there.
+    LaunchedEffect(listState, snapshot.alternateScreen) {
+        if (snapshot.alternateScreen) return@LaunchedEffect
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             if (!scrolling) {
                 val info = listState.layoutInfo
@@ -397,14 +408,23 @@ private fun TerminalDisplay(
         // Keep the cursor at the bottom of the viewport when following output.
         // Re-runs whenever the viewport size changes (keyboard open/close,
         // rotation, font size) so the terminal re-fills the screen instead of
-        // leaving empty space at the top.
+        // leaving empty space at the top. Skipped entirely while a full-screen
+        // app is active — its screen must stay fixed at the top.
         LaunchedEffect(
             viewportHeight,
             snapshot.lines.size,
             snapshot.cursorLine,
             followOutput,
-            visibleRows
+            visibleRows,
+            snapshot.alternateScreen
         ) {
+            if (snapshot.alternateScreen) {
+                // Fixed viewport: always show the top of the alternate screen.
+                if (listState.firstVisibleItemIndex != 0) {
+                    listState.scrollToItem(0)
+                }
+                return@LaunchedEffect
+            }
             if (followOutput && snapshot.lines.isNotEmpty()) {
                 val target =
                     (snapshot.cursorLine - visibleRows + 1).coerceIn(0, snapshot.lines.lastIndex)
@@ -434,7 +454,7 @@ private fun TerminalDisplay(
             }
         }
 
-        if (!followOutput && snapshot.lines.size > 8) {
+        if (!followOutput && snapshot.lines.size > 8 && !snapshot.alternateScreen) {
             SmallFloatingActionButton(
                 onClick = { followOutput = true },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),

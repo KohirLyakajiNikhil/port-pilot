@@ -3,8 +3,9 @@ package com.portpilot.app.terminal
 import com.portpilot.app.terminal.TerminalModel
 import com.portpilot.app.terminal.TerminalCell
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertEquals
-import org.junit.jupiter.api.assertTrue
+import androidx.compose.ui.graphics.Color
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 
 class TerminalModelTest {
 
@@ -24,7 +25,7 @@ class TerminalModelTest {
         model.writeString("Hello")
         assertEquals(5, model.cursorCol)
         val row = model.getVisibleRows()[0]
-        assertEquals("Hello", row.map { it.char }.joinToString(""))
+        assertEquals("Hello", row.map { it.char }.joinToString("").trimEnd())
     }
 
     @Test
@@ -98,7 +99,7 @@ class TerminalModelTest {
         val rows = model.getVisibleRows()
         // Row0 should be gone, Row4's position should be cleared
         assertEquals("Row1", rows[0].map { it.char }.joinToString("").trimEnd())
-        assertEquals("    ", rows[4].map { it.char }.joinToString("").trimEnd())
+        assertTrue(rows[4].all { it.char == ' ' })
     }
 
     @Test
@@ -141,8 +142,8 @@ class TerminalModelTest {
     }
 
     @Test
-    fun `TerminalCell.copy preserves all fields`() {
-        val original = TerminalCell('A', foreground = 0xFF000000.toInt(), bold = true)
+    fun `TerminalCell copy preserves all fields`() {
+        val original = TerminalCell('A', foreground = Color.Black, bold = true)
         val copy = original.copy()
         assertEquals(original.char, copy.char)
         assertEquals(original.bold, copy.bold)
@@ -150,7 +151,7 @@ class TerminalModelTest {
 
     @Test
     fun `AlternateScreen toggles and restores`() {
-        val model = TerminalModel(5, 10)
+        val model = TerminalModel(5, 12) // wide enough for "Main Screen"
         model.writeString("Main Screen")
         model.enableAlternateScreen(true)
         // Alternate screen should be empty initially

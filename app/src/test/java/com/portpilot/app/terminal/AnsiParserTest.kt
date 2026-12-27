@@ -3,7 +3,10 @@ package com.portpilot.app.terminal
 import com.portpilot.app.terminal.AnsiParser
 import com.portpilot.app.terminal.TerminalModel
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertEquals
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 
 class AnsiParserTest {
 
@@ -13,7 +16,7 @@ class AnsiParserTest {
         val parser = AnsiParser()
         "Hello".forEach { parser.feed(it, model) }
         val row = model.getVisibleRows()[0]
-        assertEquals("Hello", row.map { it.char }.joinToString(""))
+        assertEquals("Hello", row.map { it.char }.joinToString("").trimEnd())
     }
 
     @Test
@@ -97,6 +100,7 @@ class AnsiParserTest {
         val model = TerminalModel(5, 10)
         val parser = AnsiParser()
         model.writeString("Some text")
+        model.moveCursorTo(0, 0) // ESC[K clears from cursor to end of line
         parser.feed('\u001B', model)
         parser.feed('[', model)
         parser.feed('K', model)
@@ -147,7 +151,7 @@ class AnsiParserTest {
         parser.feed('m', model)
         parser.feed('R', model)
         val cell = model.getVisibleRows()[0][0]
-        assertEquals(0xFF800000, cell.foreground?.argb)
+        assertEquals(Color(0xFF800000), cell.foreground)
     }
 
     @Test
@@ -162,7 +166,7 @@ class AnsiParserTest {
         parser.feed('m', model)
         parser.feed('G', model)
         val cell = model.getVisibleRows()[0][0]
-        assertEquals(0xFF008000, cell.background?.argb)
+        assertEquals(Color(0xFF008000), cell.background)
     }
 
     @Test
@@ -229,6 +233,6 @@ class AnsiParserTest {
         parser.feed('X', model)
         val cell = model.getVisibleRows()[0][0]
         assertEquals(true, cell.bold)
-        assertEquals(0xFF800000, cell.foreground?.argb)
+        assertEquals(Color(0xFF800000), cell.foreground)
     }
 }

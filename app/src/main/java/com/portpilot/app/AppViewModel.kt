@@ -363,6 +363,14 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         terminalShellStarting = true
         val startCols = terminalCols
         val startRows = terminalRows
+        // Answer Device Status Report (CSI 6 n) so vim/nano don't hang waiting
+        // for the cursor position: respond with ESC[{row};{col}R (1-based).
+        terminalParser.cursorPositionReporter = { row, col ->
+            val id = terminalShellConnectionId
+            if (id != null && _terminalShellStarted.value && connectionManager.isShellOpen(id)) {
+                connectionManager.sendShellInput(id, "\u001B[${row};${col}R")
+            }
+        }
         connectionManager.startShell(
             connectionId = connectionId,
             termType = _settings.value.defaultTerminalType,

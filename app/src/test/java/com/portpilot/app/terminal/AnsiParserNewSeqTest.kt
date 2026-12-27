@@ -1,0 +1,196 @@
+package com.portpilot.app.terminal
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/**
+ * Tests for the VT sequences added to make full-screen apps (nano, vim, htop)
+ * work: alternate screen buffer, partial erase modes, cursor positioning,
+ * line insert/delete, region scroll, and the DSR cursor-position report.
+ */
+class AnsiParserNewSeqTest {
+
+    private fun feed(parser: AnsiParser, model: TerminalModel, s: String) {
+        for (ch in s) parser.feed(ch, model)
+    }
+
+    @Test
+    fun `alternate screen switches buffer and back`() {
+        val model = TerminalModel(5, 10)
+        val parser = AnsiParser()
+        // Write on the main screen
+        feed(parser, model, "MAIN")
+        assertFalse(model.alternateScreen)
+
+        // ESC[?1049h — enter alternate screen
+        feed(parser, model, "\u001B[?1049h")
+        assertTrue(model.alternateScreen)
+        // Alternate screen starts blank
+        assertTrue(model.getVisibleRows()[0].all { it.char == ' ' })
+
+        // Write on the alternate screen
+        feed(parser, model, "ALT")
+        assertEquals("ALT", model.getVisibleRows()[0].subList(0, 3).joinToString("") { it.char.toString() })
+
+        // ESC[?1049l — leave alternate screen, main screen is restored
+        feed(parser, model, "\u001B[?1049l")
+        assertFalse(model.alternateScreen)
+        assertEquals("MAIN", model.getVisibleRows()[0].subList(0, 4).joinToString("") { it.char.toString() })
+    }
+
+    @Test
+    fun `erase screen mode 0 clears from cursor to end`() {
+        val model = TerminalModel(3, 10)
+        val parser = AnsiParser()
+        feed(parser, model, "AB\r\nCD\r\nEF")
+        // Move to row 2 (0-based 1), col 1 and erase to end of screen
+        feed(parser, model, "\u001B[2;2H\u001B[0J")
+        val rows = model.getVisibleRows()
+        // Row 0 fully preserved
+        assertEquals("AB", rows[0].subList(0, 2).joinToString("") { it.char.toString() })
+        // Row 1: col 0 preserved ("C"), rest cleared
+        assertEquals("C", rows[1].subList(0, 1).joinToString("") { it.char.toString() })
+        assertTrue(rows[1].subList(1, 10).all { it.char == ' ' })
+        // Row 2 fully cleared
+        assertTrue(rows[2].all { it.char == ' ' })
+    }
+
+    @Test
+    fun `erase line mode 1 clears from start to cursor`() {
+        val model = TerminalModel(3, 10)
+        val parser = AnsiParser()
+        feed(parser, model, "HELLO")
+        // Cursor is now at col 5. Move back to col 3 and erase from start to cursor.
+        feed(parser, model, "\u001B[1;3H\u001B[1K")
+        val row = model.getVisibleRows()[0]
+        // Cols 0..2 cleared, "LO" remains at cols 3..4
+        assertTrue(row.subList(0, 3).all { it.char == ' ' })
+        assertEquals("LO", row.subList(3, 5).joinToString("") { it.char.toString() })
+    }
+
+    @Test
+    fun `cursor column absolute G and row absolute d`() {
+        val model = TerminalModel(5, 20)
+        val parser = AnsiParser()
+        feed(parser, model, "\u001B[7G") // CHA: column 7 (1-based) -> col 6
+        assertEquals(0, model.cursorRow) // row unchanged by G
+        assertEquals(6, model.cursorCol)
+        feed(parser, model, "\u001B[4d") // VPA: row 4 (1-based) -> row 3
+        assertEquals(3, model.cursorRow)
+        assertEquals(6, model.cursorCol) // column unchanged by d
+    }
+
+    @Test
+    fun `cursor next line E and prev line F`() {
+        val model = TerminalModel(5, 20)
+        val parser = AnsiParser()
+        feed(parser, model, "XYZ\u001B[2E")
+        assertEquals(2, model.cursorRow)
+        assertEquals(0, model.cursorCol)
+        feed(parser, model, "\u001B[F")
+        assertEquals(1, model.cursorRow)
+        assertEquals(0, model.cursorCol)
+    }
+
+    @Test
+    fun `erase chars X blanks cells without moving cursor`() {
+        val model = TerminalModel(3, 10)
+        val parser = AnsiParser()
+        feed(parser, model, "ABCDEF")
+        feed(parser, model, "\u001B[1;2H\u001B[2X") // cursor to col 1, erase 2 chars (cols 1-2)
+        val row = model.getVisibleRows()[0]
+        assertEquals("A", row.subList(0, 1).joinToString("") { it.char.toString() })
+        assertTrue(row.subList(1, 3).all { it.char == ' ' }) // cols 1-2 erased
+        assertEquals("DEF", row.subList(3, 6).joinToString("") { it.char.toString() })
+    }
+
+    @Test
+    fun `insert and delete lines shift content within region`() {
+        val model = TerminalModel(4, 10)
+        val parser = AnsiParser()
+        feed(parser, model, "L1\r\nL2\r\nL3\r\nL4")
+        // Cursor at row 3 (0-based 3). Insert 1 line at row 1.
+        feed(parser, model, "\u001B[2;1H\u001B[1L")
+        val rows = model.getVisibleRows()
+        assertEquals("L1", rows[0].subList(0, 2).joinToString("") { it.char.toString() })
+        assertTrue(rows[1].all { it.char == ' ' }) // new blank line
+        assertEquals("L2", rows[2].subList(0, 2).joinToString("") { it.char.toString() })
+        assertEquals("L3", rows[3].subList(0, 2).joinToString("") { it.char.toString() })
+    }
+
+    @Test
+    fun `DSR cursor position report invokes callback with 1-based coords`() {
+        val model = TerminalModel(5, 20)
+        val parser = AnsiParser()
+        var reportedRow = -1
+        var reportedCol = -1
+        parser.cursorPositionReporter = { row, col ->
+            reportedRow = row
+            reportedCol = col
+        }
+        feed(parser, model, "\u001B[3;5H\u001B[6n")
+        assertEquals(3, reportedRow)
+        assertEquals(5, reportedCol)
+    }
+
+    @Test
+    fun `ESC M reverse index scrolls region down at top`() {
+        val model = TerminalModel(3, 10)
+        val parser = AnsiParser()
+        feed(parser, model, "A\r\nB\r\nC")
+        // Move to row 0 and reverse index — should scroll the region down
+        feed(parser, model, "\u001B[1;1H\u001BM")
+        val rows = model.getVisibleRows()
+        // Top line cleared by the scroll, content shifted down
+        assertTrue(rows[0].all { it.char == ' ' })
+        assertEquals("A", rows[1].subList(0, 1).joinToString("") { it.char.toString() })
+    }
+
+    @Test
+    fun `save and restore cursor with ESC 7 and ESC 8`() {
+        val model = TerminalModel(5, 20)
+        val parser = AnsiParser()
+        feed(parser, model, "\u001B[2;4H\u001B7") // save at row 2 col 4
+        feed(parser, model, "\u001B[5;10H") // move away
+        feed(parser, model, "\u001B8") // restore
+        assertEquals(1, model.cursorRow)
+        assertEquals(3, model.cursorCol)
+    }
+
+    @Test
+    fun `bracketed paste mode toggles with CSI 2004 h l`() {
+        val model = TerminalModel(5, 10)
+        val parser = AnsiParser()
+        assertFalse(model.bracketedPaste)
+        feed(parser, model, "\u001B[?2004h")
+        assertTrue(model.bracketedPaste)
+        feed(parser, model, "\u001B[?2004l")
+        assertFalse(model.bracketedPaste)
+    }
+
+    @Test
+    fun `autowrap mode toggles with CSI 7 h l`() {
+        val model = TerminalModel(5, 10)
+        val parser = AnsiParser()
+        assertTrue(model.wrapMode)
+        feed(parser, model, "\u001B[?7l")
+        assertFalse(model.wrapMode)
+        feed(parser, model, "\u001B[?7h")
+        assertTrue(model.wrapMode)
+    }
+
+    @Test
+    fun `ESC c full reset clears screen and modes`() {
+        val model = TerminalModel(5, 10)
+        val parser = AnsiParser()
+        feed(parser, model, "HELLO\u001B[?1049h")
+        assertTrue(model.alternateScreen)
+        feed(parser, model, "\u001Bc")
+        assertFalse(model.alternateScreen)
+        assertTrue(model.getVisibleRows()[0].all { it.char == ' ' })
+        assertEquals(0, model.cursorRow)
+        assertEquals(0, model.cursorCol)
+    }
+}
