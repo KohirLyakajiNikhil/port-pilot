@@ -29,6 +29,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -116,12 +117,21 @@ fun TerminalScreen(
     }
 
     val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    // requestFocus alone does not re-open a keyboard the user dismissed with
+    // back — an explicit show() is required on Android.
+    fun showTerminalKeyboard() {
+        runCatching { focusRequester.requestFocus() }
+        keyboard?.show()
+    }
+
     // Focus the direct-input field as soon as the shell is live so the
     // keyboard opens and every keystroke goes straight to the terminal.
     LaunchedEffect(shellStarted) {
         if (shellStarted) {
             delay(250)
-            runCatching { focusRequester.requestFocus() }
+            showTerminalKeyboard()
         }
     }
 
@@ -259,7 +269,7 @@ fun TerminalScreen(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     enabled = shellStarted
-                ) { runCatching { focusRequester.requestFocus() } }
+                ) { showTerminalKeyboard() }
         ) {
             val paneWidthDp = if (isSplitScreen) maxWidth.value / 2f else maxWidth.value
             val viewportHeightDp = maxHeight.value
@@ -643,6 +653,10 @@ private fun ShortcutToolbar(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            ShortcutButton(label = "↑", onClick = { onKey(Key.DirectionUp) })
+            ShortcutButton(label = "↓", onClick = { onKey(Key.DirectionDown) })
+            ShortcutButton(label = "←", onClick = { onKey(Key.DirectionLeft) })
+            ShortcutButton(label = "→", onClick = { onKey(Key.DirectionRight) })
             ShortcutButton(label = "ESC", onClick = { onKey(Key.Escape) })
             ShortcutButton(label = "CTRL+C", onClick = { onSequence("\u0003") })
             ShortcutButton(label = "CTRL+X", onClick = { onSequence("\u0018") }) // nano: exit
@@ -652,10 +666,6 @@ private fun ShortcutToolbar(
             ShortcutButton(label = "CTRL+U", onClick = { onSequence("\u0015") }) // nano: uncut
             ShortcutButton(label = "CTRL+G", onClick = { onSequence("\u0007") }) // nano: help
             ShortcutButton(label = "TAB", onClick = { onKey(Key.Tab) })
-            ShortcutButton(label = "↑", onClick = { onKey(Key.DirectionUp) })
-            ShortcutButton(label = "↓", onClick = { onKey(Key.DirectionDown) })
-            ShortcutButton(label = "←", onClick = { onKey(Key.DirectionLeft) })
-            ShortcutButton(label = "→", onClick = { onKey(Key.DirectionRight) })
             ShortcutButton(label = "PGUP", onClick = { onSequence("\u001B[5~") })
             ShortcutButton(label = "PGDN", onClick = { onSequence("\u001B[6~") })
             ShortcutButton(label = "HOME", onClick = { onSequence("\u001B[H") })

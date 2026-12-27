@@ -392,9 +392,16 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 if (!started) {
                     terminalModel.writeString("Failed to start interactive shell.\n")
                     terminalModel.updateScreen()
-                } else if (startCols != terminalCols || startRows != terminalRows) {
-                    // The viewport changed while the shell was starting.
-                    connectionManager.resizeShell(connectionId, terminalCols, terminalRows)
+                } else {
+                    // A fresh shell must start from a clean slate: without this,
+                    // modes left behind by the previous session (application
+                    // cursor keys, bracketed paste, alternate screen) leak into
+                    // the new shell and break arrow keys / paste at the prompt.
+                    terminalModel.reset()
+                    if (startCols != terminalCols || startRows != terminalRows) {
+                        // The viewport changed while the shell was starting.
+                        connectionManager.resizeShell(connectionId, terminalCols, terminalRows)
+                    }
                 }
             }
         )
