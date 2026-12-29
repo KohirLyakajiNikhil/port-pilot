@@ -29,6 +29,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.FocusRequester
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
 import com.portpilot.app.data.Connection
+import com.portpilot.app.util.DebugFileLog
 import com.portpilot.app.util.PortPilotLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -57,14 +59,12 @@ const val TERMINAL_ROWS = 24
 const val TERMINAL_COLS = 80
 
 /**
- * Invisible anchor character kept in the direct-input field. The field is
- * reset to exactly this character after every keystroke so each input event
- * produces a small delta (typed chars, or a deletion when the user presses
- * backspace). The sentinel itself is never sent to the remote shell.
+ * Computes what to send for an input-field change: added text and/or DEL
+ * (backspace) counts. The input field accumulates text invisibly and is
+ * diffed between consecutive states, so the IME is never programmatically
+ * disturbed while the user types — backspace, autocorrect-free input and
+ * paste all behave naturally.
  */
-private const val INPUT_SENTINEL = '\u200B'
-
-/** Computes what to send for an input-field change: added text and/or DELs. */
 private fun computeInputDelta(old: String, new: String): String {
     if (old == new) return ""
     var p = 0
@@ -74,7 +74,8 @@ private fun computeInputDelta(old: String, new: String): String {
     while (s < minLen - p && old[old.length - 1 - s] == new[new.length - 1 - s]) s++
     val removed = old.length - p - s
     val added = new.substring(p, new.length - s)
-    return if (removed > 0) "\u007F".repeat(removed) + added else added
+    val dels = if (removed > 0) "\u007F".repeat(removed) else ""
+    return dels + added
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,12 +119,21 @@ fun TerminalScreen(
 
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     // requestFocus alone does not re-open a keyboard the user dismissed with
-    // back — an explicit show() is required on Android.
+    // back — an explicit show() is required on Android, and a stale focus
+    // must be cleared first or requestFocus is a no-op.
     fun showTerminalKeyboard() {
+        DebugFileLog.log("KB showTerminalKeyboard requested")
+        runCatching { focusManager.clearFocus() }
         runCatching { focusRequester.requestFocus() }
         keyboard?.show()
+    }
+
+    fun hideTerminalKeyboard() {
+        DebugFileLog.log("KB hideTerminalKeyboard requested")
+        keyboard?.hide()
     }
 
     // Focus the direct-input field as soon as the shell is live so the
@@ -138,6 +148,12 @@ fun TerminalScreen(
     fun sendInput(text: String) {
         if (!isConnected || connection == null) return
         PortPilotLog.d("TerminalUI", "TX: ${text.replace("\n", "\\n").take(120)}")
+        val printable = text
+            .replace("\u001B", "<ESC>")
+            .replace("\r", "<CR>")
+            .replace("\u007F", "<DEL>")
+            .take(80)
+        DebugFileLog.log("TX appCursor=${model.applicationCursor} data=$printable")
         // A PTY expects CR for Enter; convert LF from text input/paste.
         viewModel.sendShellInput(connection.id, text.replace("\n", "\r"))
     }
@@ -311,26 +327,29 @@ fun TerminalScreen(
 
             // ---- Direct terminal input (Termux-style) ---------------------------
             // The whole terminal surface is the keyboard target: tapping it
-            // focuses an invisible field, and every keystroke is forwarded
-            // straight to the PTY. The remote app echoes what you type, so
-            // there is no local text box — backspace, paste, arrows and Ctrl
-            // keys act on the app running in the terminal (nano, vim, htop…).
-            var inputBuffer by remember { mutableStateOf(INPUT_SENTINEL.toString()) }
+            // focuses an invisible accumulating field, and every user edit is
+            // forwarded to the PTY as a delta. The remote app echoes what you
+            // type, so there is no visible local text box — backspace, paste,
+            // arrows and Ctrl keys act on the app running in the terminal
+            // (nano, vim, htop…). The field is never reset while the user is
+            // typing (that desyncs IMEs); its head is trimmed occasionally to
+            // bound memory, which is invisible to the delta computation.
+            var inputBuffer by remember { mutableStateOf("") }
             BasicTextField(
                 value = inputBuffer,
                 onValueChange = { new ->
-                    if (!shellStarted || connection == null) return@BasicTextField
-                    // Typed chars arrive appended after the sentinel; a
-                    // backspace deletes the sentinel (new becomes empty).
-                    val delta = when {
-                        new.startsWith(INPUT_SENTINEL) -> new.substring(1)
-                        new.isEmpty() -> "\u007F" // backspace: one DEL per press
-                        else -> computeInputDelta(inputBuffer, new)
+                    if (!shellStarted || connection == null) {
+                        inputBuffer = new
+                        return@BasicTextField
                     }
+                    val delta = computeInputDelta(inputBuffer, new)
                     if (delta.isNotEmpty()) {
+                        DebugFileLog.log("IN delta len=${delta.length} back=${delta.any { it == '\u007F' }}")
                         sendInput(delta)
                     }
-                    inputBuffer = INPUT_SENTINEL.toString()
+                    // Trim the invisible head once it grows; only the tail is
+                    // needed for diffing the next edit (users edit at the end).
+                    inputBuffer = if (new.length > 300) new.takeLast(100) else new
                 },
                 textStyle = TextStyle(
                     fontFamily = FontFamily.Monospace,
@@ -363,6 +382,15 @@ fun TerminalScreen(
                             Key.MoveHome -> { sendInput("\u001B[H"); true }
                             Key.MoveEnd -> { sendInput("\u001B[F"); true }
                             Key.Escape -> { sendInput("\u001B"); true }
+                            Key.Backspace -> {
+                                // Some IMEs deliver backspace as a key event
+                                // instead of a field edit; consume it and send
+                                // one DEL. The field content is untouched, so
+                                // no duplicate DEL can come from onValueChange.
+                                DebugFileLog.log("IN backspace key event")
+                                sendInput("\u007F")
+                                true
+                            }
                             else -> {
                                 // Hardware keyboard Ctrl+letter -> control char
                                 if (event.isCtrlPressed) {
@@ -433,6 +461,20 @@ fun TerminalScreen(
                 modifier = Modifier.height(32.dp)
             ) {
                 Text(if (showToolbar) "Hide keys" else "Keys", style = MaterialTheme.typography.labelSmall)
+            }
+            IconButton(
+                onClick = {
+                    // Reliable way to bring the keyboard back, independent of
+                    // terminal tap handling.
+                    showTerminalKeyboard()
+                },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_keyboard),
+                    contentDescription = "Show keyboard",
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
             IconButton(
                 onClick = { isSplitScreen = !isSplitScreen },
