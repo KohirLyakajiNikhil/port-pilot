@@ -160,6 +160,22 @@ class AnsiParserNewSeqTest {
     }
 
     @Test
+    fun `BS control char moves cursor left (readline Left-arrow echo)`() {
+        val model = TerminalModel(5, 20)
+        val parser = AnsiParser()
+        // User types "sudo" at the prompt, then presses Left twice.
+        // Bash echoes two backspaces to move the terminal cursor left.
+        feed(parser, model, "sudo")
+        assertEquals(4, model.cursorCol)
+        feed(parser, model, "\b\b")
+        assertEquals(2, model.cursorCol)
+        // The visible cursor block must render at the new column.
+        val row = model.getVisibleRows()[0]
+        assertTrue(model.cursorCol == 2)
+        assertEquals('d', row[2].char) // char under the cursor is untouched
+    }
+
+    @Test
     fun `application cursor mode DECCKM toggles with CSI 1 h l and ESC equals`() {
         val model = TerminalModel(5, 10)
         val parser = AnsiParser()

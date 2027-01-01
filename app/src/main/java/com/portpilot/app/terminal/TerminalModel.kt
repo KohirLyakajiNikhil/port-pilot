@@ -805,6 +805,12 @@ class AnsiParser {
                             model.cursorRow = model.scrollRegionBottom
                         }
                     }
+                } else if (char == '\b') {
+                    // BS (0x08): move the cursor left one position without
+                    // erasing. Readline sends this for every Left-arrow press
+                    // at the shell prompt — dropping it made the visible
+                    // cursor stay at the end of the line.
+                    model.cursorCol = (model.cursorCol - 1).coerceAtLeast(0)
                 } else if (char.code >= 32) {
                     model.writeChar(char)
                 }
