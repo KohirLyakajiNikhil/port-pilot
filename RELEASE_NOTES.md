@@ -1,5 +1,17 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.5.2 (build 23) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **SFTP upload "Permission denied"** — the SFTP browser previously opened at `/`, so uploads into folders like `/home` failed because a normal SSH user cannot write there. It now resolves and opens the logged-in user's real home directory (via SFTP `canonicalize(".")`) on first load and after reconnect.
+- **Home button in the SFTP toolbar** — jumps back to the SSH user's home directory from anywhere.
+- **Clear upload errors** — failed uploads now show the server reason in the toast (for example `Upload failed: Permission denied`) instead of a generic message, and log the resolved home directory and destination path.
+
+---
+
 ## Port Pilot v1.5.1 (build 22) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

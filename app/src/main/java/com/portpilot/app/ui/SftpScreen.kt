@@ -87,7 +87,7 @@ private fun SftpConnectedContent(
         val conn = viewModel.selectedConnection.value
         if (conn != null && viewModel.isConnected(conn.id)) {
             runCatching {
-                viewModel.refreshSftp(state.path.ifBlank { "/" })
+                viewModel.ensureSftpLoaded()
             }
         }
     }
@@ -136,14 +136,14 @@ private fun SftpConnectedContent(
     // Picked documents come from Android's Storage Access Framework as URIs.
     // Copy each into our cache (on IO) and let SSH upload the local file, then
     // delete the cache copy and refresh the remote directory.
-    fun uploadNext(uris: List<Uri>, index: Int, okCount: Int, failCount: Int) {
+    fun uploadNext(uris: List<Uri>, index: Int, okCount: Int, failCount: Int, firstError: String? = null) {
         if (index >= uris.size) {
             val message = when {
                 failCount == 0 -> "Uploaded $okCount file(s)"
-                okCount == 0 -> "Upload failed"
-                else -> "Uploaded $okCount, failed $failCount"
+                okCount == 0 -> firstError?.let { "Upload failed: $it" } ?: "Upload failed"
+                else -> "Uploaded $okCount, failed $failCount" + (firstError?.let { ": $it" } ?: "")
             }
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             return
         }
         val uri = uris[index]
@@ -167,18 +167,30 @@ private fun SftpConnectedContent(
                         "${copyFailure?.javaClass?.simpleName}: ${copyFailure?.message}"
                 )
                 cacheFile.delete()
-                uploadNext(uris, index + 1, okCount, failCount + 1)
+                uploadNext(
+                    uris,
+                    index + 1,
+                    okCount,
+                    failCount + 1,
+                    firstError ?: "Could not read picked file"
+                )
                 return@launch
             }
             DebugFileLog.log("SFTP picker: uploading ${cacheFile.length()} bytes to $destination")
-            viewModel.uploadFile(cacheFile.absolutePath, destination) { ok ->
-                DebugFileLog.log("SFTP picker: upload result ok=$ok destination=$destination")
+            viewModel.uploadFile(cacheFile.absolutePath, destination) { result ->
+                val ok = result.isSuccess
+                val error = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                DebugFileLog.log(
+                    "SFTP picker: upload result ok=$ok destination=$destination" +
+                        (error?.let { " error=$it" } ?: "")
+                )
                 cacheFile.delete()
                 uploadNext(
                     uris,
                     index + 1,
                     okCount + if (ok) 1 else 0,
-                    failCount + if (ok) 0 else 1
+                    failCount + if (ok) 0 else 1,
+                    firstError ?: error
                 )
             }
         }
@@ -299,6 +311,15 @@ private fun SftpConnectedContent(
                     keyboardActions = KeyboardActions(onGo = { submitPath() }),
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = {
+                    clearSelection()
+                    runCatching { viewModel.openSftpHome() }
+                }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_home),
+                        contentDescription = "Home directory"
+                    )
+                }
                 IconButton(onClick = { submitPath() }) {
                     Icon(
                         painter = painterResource(R.drawable.ic_refresh),

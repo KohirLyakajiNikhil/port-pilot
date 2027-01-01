@@ -153,6 +153,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     private var statsJob: Job? = null
     private var statsInFlight = false
     private var sftpRequestId = 0L
+    private var sftpInitializedConnectionId: String? = null
     private val reconnectJobs = mutableMapOf<String, Job>()
 
     init {
@@ -666,6 +667,34 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     // ------------------------------------------------------------------ SFTP
 
+    /** First load resolves the user's home directory; later calls reload the current path. */
+    fun ensureSftpLoaded() {
+        val conn = _selectedConnection.value ?: return
+        if (!connectionManager.isConnected(conn.id)) return
+        if (sftpInitializedConnectionId == conn.id) {
+            refreshSftp(_sftpState.value.path)
+            return
+        }
+        sftpInitializedConnectionId = conn.id
+        openSftpHome()
+    }
+
+    /** Navigates the SFTP browser to the logged-in user's home directory. */
+    fun openSftpHome() {
+        val conn = _selectedConnection.value
+        val requestId = ++sftpRequestId
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            _sftpState.value = SftpUiState(path = "/", error = "Not connected")
+            return
+        }
+        _sftpState.value = _sftpState.value.copy(isLoading = true, error = null)
+        connectionManager.resolveSftpHome(conn.id) { home ->
+            if (requestId != sftpRequestId) return@resolveSftpHome
+            val path = normalizeSftpPath(home ?: "/")
+            loadSftp(conn.id, path, requestId)
+        }
+    }
+
     fun refreshSftp(path: String) {
         val normalized = normalizeSftpPath(path)
         val conn = _selectedConnection.value
@@ -676,16 +705,20 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             return
         }
 
-        _sftpState.value = SftpUiState(path = normalized, isLoading = true)
-        connectionManager.listFiles(conn.id, normalized) { result ->
+        loadSftp(conn.id, normalized, requestId)
+    }
+
+    private fun loadSftp(connectionId: String, normalizedPath: String, requestId: Long) {
+        _sftpState.value = SftpUiState(path = normalizedPath, isLoading = true)
+        connectionManager.listFiles(connectionId, normalizedPath) { result ->
             if (requestId != sftpRequestId) return@listFiles
             _sftpState.value = result.fold(
                 onSuccess = { files ->
-                    SftpUiState(path = normalized, files = files, isLoading = false)
+                    SftpUiState(path = normalizedPath, files = files, isLoading = false)
                 },
                 onFailure = { error ->
                     SftpUiState(
-                        path = normalized,
+                        path = normalizedPath,
                         isLoading = false,
                         error = error.message?.takeIf { it.isNotBlank() } ?: "Could not list files"
                     )
@@ -706,15 +739,15 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         }
     }
 
-    fun uploadFile(localPath: String, remotePath: String, callback: (Boolean) -> Unit) {
+    fun uploadFile(localPath: String, remotePath: String, callback: (Result<Unit>) -> Unit) {
         val conn = _selectedConnection.value
         if (conn == null || !connectionManager.isConnected(conn.id)) {
-            callback(false)
+            callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
-        connectionManager.upload(conn.id, localPath, remotePath) { ok ->
-            if (ok) refreshSftp(_sftpState.value.path)
-            callback(ok)
+        connectionManager.upload(conn.id, localPath, remotePath) { result ->
+            if (result.isSuccess) refreshSftp(_sftpState.value.path)
+            callback(result)
         }
     }
 
@@ -797,11 +830,13 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     private fun resetSftpState() {
         sftpRequestId++
+        sftpInitializedConnectionId = null
         _sftpState.value = SftpUiState()
     }
 
     private fun normalizeSftpPath(path: String): String {
         var normalized = path.trim().ifBlank { "/" }
+        if (normalized == "." || normalized == "./") normalized = "/"
         if (!normalized.startsWith("/")) normalized = "/$normalized"
         while (normalized.length > 1 && normalized.endsWith("/")) {
             normalized = normalized.dropLast(1)

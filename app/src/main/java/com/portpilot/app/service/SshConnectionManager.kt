@@ -865,6 +865,31 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
     }
 
+    /** Returns the logged-in user's SFTP home directory (e.g. /home/alice). */
+    fun resolveSftpHome(connectionId: String, callback: (String?) -> Unit) {
+        val holder = holders[connectionId]
+        if (holder == null) {
+            debugLog("SFTP home: not connected")
+            callback(null)
+            return
+        }
+        scope.launch {
+            val home = runCatching {
+                val client = holder.client ?: throw IllegalStateException("Not connected")
+                val sftp = client.newSFTPClient()
+                try {
+                    sftp.canonicalize(".")
+                } finally {
+                    runCatching { sftp.close() }
+                }
+            }.onFailure { error ->
+                debugLog("SFTP home FAILED: ${describeError(error)}")
+            }.getOrNull()
+            debugLog("SFTP home resolved: $home")
+            withContext(Dispatchers.Main) { callback(home) }
+        }
+    }
+
     fun mkdir(connectionId: String, path: String, callback: (Boolean) -> Unit) {
         val holder = holders[connectionId]
         if (holder == null) {
@@ -888,11 +913,11 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
     }
 
-    fun upload(connectionId: String, localPath: String, remotePath: String, callback: (Boolean) -> Unit) {
+    fun upload(connectionId: String, localPath: String, remotePath: String, callback: (Result<Unit>) -> Unit) {
         val holder = holders[connectionId]
         if (holder == null) {
             debugLog("SFTP upload: not connected, remote=$remotePath")
-            callback(false)
+            callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
         scope.launch {
@@ -944,7 +969,7 @@ class SshConnectionManager private constructor(private val context: Context) {
             result.exceptionOrNull()?.let { error ->
                 debugLog("SFTP upload FAILED: remote=$remotePath error=${describeError(error)}")
             }
-            withContext(Dispatchers.Main) { callback(result.isSuccess) }
+            withContext(Dispatchers.Main) { callback(result) }
         }
     }
 
