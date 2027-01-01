@@ -189,6 +189,41 @@ class AnsiParserNewSeqTest {
     }
 
     @Test
+    fun `resize anchors content top-left and does not shift rows down`() {
+        val model = TerminalModel(18, 46)
+        val parser = AnsiParser()
+        // Full-screen app enters alternate screen and draws a dialog at the top.
+        feed(parser, model, "\u001B[?1049h\u001B[H\u001B[2J")
+        feed(parser, model, "\u001B[1;1HPending kernel upgrade")
+        feed(parser, model, "\u001B[2;1H<Ok>")
+        // Keyboard hides: terminal grows from 18 to 32 rows.
+        model.resize(32, 46)
+        // Existing content must stay at rows 0/1, NOT move down to rows 14/15.
+        assertEquals("Pending kernel upgrade", rowText(model, 0).trimEnd())
+        assertEquals("<Ok>", rowText(model, 1).trimEnd())
+        assertTrue(rowText(model, 16).isBlank())
+        // The app redraws after SIGWINCH at the same rows; no duplicate remains.
+        feed(parser, model, "\u001B[1;1HPending kernel upgrade\u001B[2;1H<Ok>")
+        val occurrences = model.getVisibleRows().count { row ->
+            row.joinToString("") { it.char.toString() }.contains("Pending kernel upgrade")
+        }
+        assertEquals(1, occurrences)
+    }
+
+    @Test
+    fun `resize keeps top-left columns and drops bottom rows when shrinking`() {
+        val model = TerminalModel(10, 20)
+        val parser = AnsiParser()
+        feed(parser, model, "LINE0\r\nLINE1\r\nLINE2\r\nLINE3")
+        model.resize(2, 20)
+        assertEquals("LINE0", rowText(model, 0).trimEnd())
+        assertEquals("LINE1", rowText(model, 1).trimEnd())
+    }
+
+    private fun rowText(model: TerminalModel, row: Int): String =
+        model.getVisibleRows()[row].joinToString("") { it.char.toString() }
+
+    @Test
     fun `BS control char moves cursor left (readline Left-arrow echo)`() {
         val model = TerminalModel(5, 20)
         val parser = AnsiParser()

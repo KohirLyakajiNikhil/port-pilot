@@ -194,29 +194,29 @@ class TerminalModel(rows: Int, cols: Int) {
 
     /**
      * Re-sizes the terminal grid to match the on-screen viewport / remote PTY.
-     * Existing rows are kept anchored to the bottom so the prompt stays visible
-     * when the keyboard opens or closes; columns are left-aligned and truncated
-     * or padded as needed (the remote shell redraws the prompt on SIGWINCH).
+     * Content is anchored to the TOP-LEFT like a real VT terminal: existing
+     * rows keep their row/column numbers, rows past the new bottom are dropped
+     * and newly exposed rows at the bottom are blank. (Anchoring to the bottom
+     * instead shifted old content down whenever the keyboard closed, which
+     * left ghost copies of full-screen apps like whiptail's "Pending kernel
+     * upgrade" dialog underneath the redrawn screen.)
      */
     fun resize(newRows: Int, newCols: Int) {
         val r = newRows.coerceIn(1, 300)
         val c = newCols.coerceIn(1, 400)
         if (r == rows && c == cols) return
         val resized = Array(r) { Array(c) { TerminalCell() } }
-        val rowOffset = r - rows
-        for (oldRow in 0 until rows) {
-            val targetRow = oldRow + rowOffset
-            if (targetRow !in 0 until r) continue
+        for (oldRow in 0 until minOf(rows, r)) {
             val src = cells[oldRow]
             for (oldCol in 0 until minOf(cols, c)) {
-                resized[targetRow][oldCol] = src[oldCol].copy()
+                resized[oldRow][oldCol] = src[oldCol].copy()
             }
         }
         cells = resized
         altScreen = Array(r) { Array(c) { TerminalCell() } }
         rows = r
         cols = c
-        cursorRow = (cursorRow + rowOffset).coerceIn(0, r - 1)
+        cursorRow = cursorRow.coerceIn(0, r - 1)
         cursorCol = cursorCol.coerceIn(0, c - 1)
         scrollRegionTop = 0
         scrollRegionBottom = r - 1

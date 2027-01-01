@@ -434,6 +434,7 @@ fun TerminalScreen(
                 color = if (shellStarted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 maxLines = 1
             )
+            Spacer(modifier = Modifier.width(8.dp))
             Spacer(modifier = Modifier.weight(1f))
             Text(
                 text = "$gridLabel  •  ${fontSize.toInt()}pt",
@@ -699,6 +700,9 @@ private fun ShortcutToolbar(
             ShortcutButton(label = "↓", onClick = { onKey(Key.DirectionDown) })
             ShortcutButton(label = "←", onClick = { onKey(Key.DirectionLeft) })
             ShortcutButton(label = "→", onClick = { onKey(Key.DirectionRight) })
+            ShortcutButton(label = "ENTER", onClick = { onKey(Key.Enter) })
+            ShortcutButton(label = "TAB", onClick = { onKey(Key.Tab) })
+            ShortcutButton(label = "SPACE", onClick = { onSequence(" ") })
             ShortcutButton(label = "ESC", onClick = { onKey(Key.Escape) })
             ShortcutButton(label = "CTRL+C", onClick = { onSequence("\u0003") })
             ShortcutButton(label = "CTRL+X", onClick = { onSequence("\u0018") }) // nano: exit
@@ -707,7 +711,6 @@ private fun ShortcutToolbar(
             ShortcutButton(label = "CTRL+K", onClick = { onSequence("\u000B") }) // nano: cut line
             ShortcutButton(label = "CTRL+U", onClick = { onSequence("\u0015") }) // nano: uncut
             ShortcutButton(label = "CTRL+G", onClick = { onSequence("\u0007") }) // nano: help
-            ShortcutButton(label = "TAB", onClick = { onKey(Key.Tab) })
             ShortcutButton(label = "PGUP", onClick = { onSequence("\u001B[5~") })
             ShortcutButton(label = "PGDN", onClick = { onSequence("\u001B[6~") })
             ShortcutButton(label = "HOME", onClick = { onSequence("\u001B[H") })
