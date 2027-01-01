@@ -160,6 +160,35 @@ class AnsiParserNewSeqTest {
     }
 
     @Test
+    fun `DCH deletes char and shifts the whole tail left (mid-line backspace)`() {
+        val model = TerminalModel(5, 20)
+        val parser = AnsiParser()
+        // Type "sudo", move left twice (readline echoes \b), then delete 'u'.
+        // Bash performs the deletion with DCH (ESC[P) after repositioning.
+        feed(parser, model, "sudo")
+        feed(parser, model, "\b\b")          // two Left arrows: cursor to col 2
+        feed(parser, model, "\b")             // readline repositions onto the deleted char
+        feed(parser, model, "\u001B[P")      // DCH at col 1 deletes 'u'
+        val row = model.getVisibleRows()[0]
+        assertEquals("sdo", row.subList(0, 3).joinToString("") { it.char.toString() })
+        // The vacated position at the end of the line must be blanked — the
+        // old "extra o" bug left it filled.
+        assertTrue(row[3].char == ' ')
+        assertTrue(row.subList(4, 20).all { it.char == ' ' })
+    }
+
+    @Test
+    fun `DCH mid-line shifts full tail not just one cell`() {
+        val model = TerminalModel(5, 20)
+        val parser = AnsiParser()
+        feed(parser, model, "abcdef")
+        feed(parser, model, "\u001B[1;2H\u001B[2P") // delete 2 chars at col 1
+        val row = model.getVisibleRows()[0]
+        assertEquals("adef", row.subList(0, 4).joinToString("") { it.char.toString() })
+        assertTrue(row.subList(4, 20).all { it.char == ' ' })
+    }
+
+    @Test
     fun `BS control char moves cursor left (readline Left-arrow echo)`() {
         val model = TerminalModel(5, 20)
         val parser = AnsiParser()

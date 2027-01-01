@@ -394,15 +394,20 @@ class TerminalModel(rows: Int, cols: Int) {
     }
 
     fun deleteChars(count: Int) {
+        // DCH: delete `count` characters starting at the cursor and shift the
+        // ENTIRE remainder of the line left to fill the gap, blanking the vacated
+        // positions at the end of the line. The previous implementation only
+        // shifted `count` cells at the cursor and left the tail in place, which
+        // duplicated the next character and never shortened the line — visible
+        // as "a new character added at the end" when deleting mid-line in bash.
         if (cursorCol >= cols) return
-        val endCol = (cursorCol + count).coerceAtMost(cols)
+        val c = count.coerceAtLeast(1)
         val row = cells[cursorRow]
-        for (i in cursorCol until endCol) {
-            if (i + count < cols) {
-                row[i] = row[i + count].copy()
-            } else {
-                row[i].clear()
-            }
+        for (i in cursorCol until cols - c) {
+            row[i] = row[i + c].copy()
+        }
+        for (i in maxOf(cursorCol, cols - c) until cols) {
+            row[i].clear()
         }
         updateScreen()
     }
