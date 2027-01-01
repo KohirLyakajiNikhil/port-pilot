@@ -41,7 +41,12 @@ data class Connection(
     val compression: Boolean = false,
     val compressionLevel: Int = 6,
     // Optional command sent automatically after the interactive shell starts
-    val startupCommand: String? = null
+    val startupCommand: String? = null,
+    // Per-connection terminal overrides (null = use the global setting)
+    val terminalFontSize: String? = null,      // "Small" / "Medium" / "Large"
+    val terminalColorScheme: String? = null,   // TerminalSchemes name
+    // Free-form notes shown in the connection editor
+    val notes: String? = null
 ) {
     enum class AuthMethod { PASSWORD, SSH_KEY }
 }

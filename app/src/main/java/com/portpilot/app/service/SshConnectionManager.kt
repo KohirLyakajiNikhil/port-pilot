@@ -85,6 +85,10 @@ class SshConnectionManager private constructor(private val context: Context) {
             }
 
         private const val MAX_COMMAND_OUTPUT_CHARS = 256 * 1024
+
+        /** Guards for recursive SFTP transfers (folder upload/download). */
+        private const val MAX_TRANSFER_DEPTH = 20
+        private const val MAX_TRANSFER_FILES = 5000
     }
 
     // Debug log file: written to /storage/emulated/0/Documents/portpilot-debug.log
@@ -943,43 +947,158 @@ class SshConnectionManager private constructor(private val context: Context) {
                 if (!localFile.isFile) throw IllegalStateException("Picked file is missing")
                 val sftp = client.newSFTPClient()
                 try {
-                    // Stream directly instead of sshj's put(): put() probes the
-                    // destination with stat and then sends SETSTAT (chmod/utimes)
-                    // because preserveAttributes defaults to true. Many servers
-                    // reject that trailing SETSTAT (or the stat probe), so a fully
-                    // written file was reported as failed. Opening the destination
-                    // directly with WRITE|CREAT|TRUNC works on all SFTP servers.
-                    var written = 0L
-                    val remote = sftp.open(
-                        remotePath,
-                        EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)
-                    )
-                    try {
-                        val chunkSize = runCatching {
-                            sftp.sftpEngine.subsystem.remoteMaxPacketSize - remote.outgoingPacketOverhead
-                        }.getOrDefault(32 * 1024).coerceIn(4096, 32 * 1024)
-                        val buffer = ByteArray(chunkSize)
-                        localFile.inputStream().use { input ->
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                if (read > 0) {
-                                    remote.write(written, buffer, 0, read)
-                                    written += read
-                                }
-                            }
-                        }
-                    } finally {
-                        runCatching { remote.close() }
-                    }
-                    val remoteSize = runCatching { sftp.stat(remotePath).size }.getOrNull()
-                    debugLog("SFTP upload done: remote=$remotePath written=$written remoteSize=$remoteSize")
+                    sftpWriteFile(sftp, localFile, remotePath)
                 } finally {
                     runCatching { sftp.close() }
                 }
             }
             result.exceptionOrNull()?.let { error ->
                 debugLog("SFTP upload FAILED: remote=$remotePath error=${describeError(error)}")
+            }
+            withContext(Dispatchers.Main) { callback(result) }
+        }
+    }
+
+    /**
+     * Streams [localFile] to [remotePath] over SFTP. Streamed directly instead
+     * of sshj's put(): put() probes the destination with stat and then sends
+     * SETSTAT (chmod/utimes) because preserveAttributes defaults to true. Many
+     * servers reject that trailing SETSTAT (or the stat probe), so a fully
+     * written file was reported as failed. Opening the destination directly
+     * with WRITE|CREAT|TRUNC works on all SFTP servers.
+     */
+    private fun sftpWriteFile(sftp: net.schmizz.sshj.sftp.SFTPClient, localFile: File, remotePath: String) {
+        var written = 0L
+        val remote = sftp.open(
+            remotePath,
+            EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)
+        )
+        try {
+            val chunkSize = runCatching {
+                sftp.sftpEngine.subsystem.remoteMaxPacketSize - remote.outgoingPacketOverhead
+            }.getOrDefault(32 * 1024).coerceIn(4096, 32 * 1024)
+            val buffer = ByteArray(chunkSize)
+            localFile.inputStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) {
+                        remote.write(written, buffer, 0, read)
+                        written += read
+                    }
+                }
+            }
+        } finally {
+            runCatching { remote.close() }
+        }
+        val remoteSize = runCatching { sftp.stat(remotePath).size }.getOrNull()
+        debugLog("SFTP upload done: remote=$remotePath written=$written remoteSize=$remoteSize")
+    }
+
+    /**
+     * Recursively uploads a local directory tree to [remoteDirPath], creating
+     * remote sub-directories as needed ("already exists" mkdir failures are
+     * ignored). Returns the number of files uploaded. Depth and file count are
+     * capped to protect against runaway walks.
+     */
+    fun uploadDirectory(
+        connectionId: String,
+        localDirPath: String,
+        remoteDirPath: String,
+        callback: (Result<Int>) -> Unit
+    ) {
+        val holder = holders[connectionId]
+        if (holder == null) {
+            callback(Result.failure(IllegalStateException("Not connected")))
+            return
+        }
+        scope.launch {
+            debugLog("SFTP dir upload start: local=$localDirPath remote=$remoteDirPath")
+            val result = runCatching {
+                val client = holder.client ?: throw IllegalStateException("Not connected")
+                val localRoot = File(localDirPath)
+                if (!localRoot.isDirectory) throw IllegalStateException("Picked folder is missing")
+                val sftp = client.newSFTPClient()
+                var count = 0
+                try {
+                    fun walk(localDir: File, remoteDir: String, depth: Int) {
+                        if (depth > MAX_TRANSFER_DEPTH) return
+                        runCatching { sftp.mkdir(remoteDir) } // ignore "exists"
+                        for (child in localDir.listFiles().orEmpty()) {
+                            if (count >= MAX_TRANSFER_FILES) return
+                            val remoteChild = "${remoteDir.trimEnd('/')}/${child.name}"
+                            if (child.isDirectory) {
+                                walk(child, remoteChild, depth + 1)
+                            } else if (child.isFile) {
+                                sftpWriteFile(sftp, child, remoteChild)
+                                count++
+                            }
+                        }
+                    }
+                    walk(localRoot, remoteDirPath, 0)
+                } finally {
+                    runCatching { sftp.close() }
+                }
+                count
+            }
+            result.exceptionOrNull()?.let { error ->
+                debugLog("SFTP dir upload FAILED: local=$localDirPath error=${describeError(error)}")
+            }
+            withContext(Dispatchers.Main) { callback(result) }
+        }
+    }
+
+    /**
+     * Recursively downloads the remote directory [remoteDirPath] into the
+     * local directory [localDirPath]. Symlinks are skipped so a link loop can
+     * never recurse forever. Returns the number of files downloaded.
+     */
+    fun downloadDirectory(
+        connectionId: String,
+        remoteDirPath: String,
+        localDirPath: String,
+        callback: (Result<Int>) -> Unit
+    ) {
+        val holder = holders[connectionId]
+        if (holder == null) {
+            callback(Result.failure(IllegalStateException("Not connected")))
+            return
+        }
+        scope.launch {
+            debugLog("SFTP dir download start: remote=$remoteDirPath local=$localDirPath")
+            val result = runCatching {
+                val client = holder.client ?: throw IllegalStateException("Not connected")
+                val sftp = client.newSFTPClient()
+                var count = 0
+                try {
+                    sftp.fileTransfer.setPreserveAttributes(false)
+                    fun walk(remoteDir: String, localDir: File, depth: Int) {
+                        if (depth > MAX_TRANSFER_DEPTH) return
+                        localDir.mkdirs()
+                        for (entry in sftp.ls(remoteDir)) {
+                            if (count >= MAX_TRANSFER_FILES) return
+                            val name = entry.name
+                            if (name == "." || name == "..") continue
+                            // Skip symlinks so a link loop can never recurse forever.
+                            if (entry.attributes.type == net.schmizz.sshj.sftp.FileMode.Type.SYMLINK) continue
+                            val remoteChild = "${remoteDir.trimEnd('/')}/$name"
+                            val localChild = File(localDir, name)
+                            if (entry.isDirectory) {
+                                walk(remoteChild, localChild, depth + 1)
+                            } else {
+                                sftp.get(remoteChild, localChild.absolutePath)
+                                count++
+                            }
+                        }
+                    }
+                    walk(remoteDirPath, File(localDirPath), 0)
+                } finally {
+                    runCatching { sftp.close() }
+                }
+                count
+            }
+            result.exceptionOrNull()?.let { error ->
+                debugLog("SFTP dir download FAILED: remote=$remoteDirPath error=${describeError(error)}")
             }
             withContext(Dispatchers.Main) { callback(result) }
         }
@@ -995,6 +1114,85 @@ class SshConnectionManager private constructor(private val context: Context) {
             depth++
         }
         return parts.joinToString(" <- ")
+    }
+
+    /**
+     * Reads a remote text file for the built-in editor. Fails for files larger
+     * than [maxBytes] and for binary content (NUL byte sniff) so a hex dump
+     * never lands in the editor.
+     */
+    fun readRemoteTextFile(
+        connectionId: String,
+        remotePath: String,
+        maxBytes: Int,
+        callback: (Result<String>) -> Unit
+    ) {
+        val holder = holders[connectionId]
+        if (holder == null) {
+            callback(Result.failure(IllegalStateException("Not connected")))
+            return
+        }
+        scope.launch {
+            debugLog("SFTP editor read: remote=$remotePath")
+            val result = runCatching {
+                val client = holder.client ?: throw IllegalStateException("Not connected")
+                val sftp = client.newSFTPClient()
+                try {
+                    val size = runCatching { sftp.stat(remotePath).size }
+                        .getOrNull() ?: throw IllegalStateException("Cannot stat $remotePath")
+                    if (size > maxBytes) {
+                        throw IllegalStateException(
+                            "File is ${size / 1024} KB — the editor supports files up to ${maxBytes / 1024} KB"
+                        )
+                    }
+                    val remote = sftp.open(remotePath, EnumSet.of(OpenMode.READ))
+                    val bytes = try {
+                        val out = java.io.ByteArrayOutputStream(maxOf(size.toInt(), 1))
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            val read = remote.read(out.size().toLong(), buffer, 0, buffer.size)
+                            if (read < 0) break
+                            if (read > 0) out.write(buffer, 0, read)
+                        }
+                        out.toByteArray()
+                    } finally {
+                        runCatching { remote.close() }
+                    }
+                    if (bytes.contains(0)) {
+                        throw IllegalStateException("This looks like a binary file — the editor only opens text files")
+                    }
+                    String(bytes, StandardCharsets.UTF_8)
+                } finally {
+                    runCatching { sftp.close() }
+                }
+            }
+            result.exceptionOrNull()?.let { error ->
+                debugLog("SFTP editor read FAILED: remote=$remotePath error=${describeError(error)}")
+            }
+            withContext(Dispatchers.Main) { callback(result) }
+        }
+    }
+
+    /** Writes edited content back to the remote file (streamed like upload()). */
+    fun writeRemoteTextFile(
+        connectionId: String,
+        remotePath: String,
+        content: String,
+        callback: (Result<Unit>) -> Unit
+    ) {
+        // Stage to a cache file so the proven upload() streaming path (and its
+        // diagnostics) is reused verbatim.
+        val staged = runCatching {
+            val dir = File(context.cacheDir, "sftp-editor").apply { mkdirs() }
+            File(dir, "edit-${System.currentTimeMillis()}.tmp").apply { writeText(content) }
+        }.getOrElse { error ->
+            callback(Result.failure(error))
+            return
+        }
+        upload(connectionId, staged.absolutePath, remotePath) { result ->
+            runCatching { staged.delete() }
+            callback(result)
+        }
     }
 
     fun download(connectionId: String, remotePath: String, localPath: String, callback: (Boolean) -> Unit) {

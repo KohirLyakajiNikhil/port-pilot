@@ -762,6 +762,56 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         }
     }
 
+    fun readRemoteTextFile(remotePath: String, callback: (Result<String>) -> Unit) {
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(Result.failure(IllegalStateException("Not connected")))
+            return
+        }
+        connectionManager.readRemoteTextFile(
+            conn.id,
+            remotePath,
+            SFTP_EDITOR_MAX_BYTES,
+            callback
+        )
+    }
+
+    fun writeRemoteTextFile(remotePath: String, content: String, callback: (Result<Unit>) -> Unit) {
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(Result.failure(IllegalStateException("Not connected")))
+            return
+        }
+        connectionManager.writeRemoteTextFile(conn.id, remotePath, content) { result ->
+            callback(result)
+        }
+    }
+
+    /** Recursively uploads a local directory tree into [remoteDirPath]. */
+    fun uploadDirectory(localDirPath: String, remoteDirPath: String, callback: (Result<Int>) -> Unit) {
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(Result.failure(IllegalStateException("Not connected")))
+            return
+        }
+        connectionManager.uploadDirectory(conn.id, localDirPath, remoteDirPath) { result ->
+            if (result.isSuccess) refreshSftp(_sftpState.value.path)
+            callback(result)
+        }
+    }
+
+    /** Recursively downloads the remote directory into [localDirPath]. */
+    fun downloadDirectory(remoteDirPath: String, localDirPath: String, callback: (Result<Int>) -> Unit) {
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(Result.failure(IllegalStateException("Not connected")))
+            return
+        }
+        connectionManager.downloadDirectory(conn.id, remoteDirPath, localDirPath) { result ->
+            callback(result)
+        }
+    }
+
     fun downloadFile(remotePath: String, localPath: String, callback: (Boolean) -> Unit) {
         val conn = _selectedConnection.value
         if (conn == null || !connectionManager.isConnected(conn.id)) {
@@ -967,6 +1017,9 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     companion object {
         private const val MAX_TERMINAL_LINES = 2000
         private const val MAX_TERMINAL_LINE_CHARS = 4000
+
+        /** Cap for the built-in remote text editor (512 KB). */
+        const val SFTP_EDITOR_MAX_BYTES: Int = 512 * 1024
     }
 
     // ------------------------------------------------------------------ Snippets

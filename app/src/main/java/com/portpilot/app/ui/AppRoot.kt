@@ -42,6 +42,28 @@ fun AppRoot() {
     val isLoading by viewModel.isLoading.collectAsState()
     val pendingHostKey by viewModel.pendingHostKey.collectAsState()
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    // Keep the favorites widget in sync whenever the host list changes.
+    LaunchedEffect(connections) {
+        com.portpilot.app.service.FavoritesWidgetProvider.refreshFromApp(context)
+    }
+
+    // One-tap connect from the favorites widget: wait until the host list is
+    // loaded, then connect and switch to the terminal.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.flow.combine(
+            kotlinx.coroutines.flow.flowOf(Unit),
+            viewModel.connections
+        ) { _, conns -> conns }.collect { conns ->
+            val id = com.portpilot.app.service.WidgetLauncher.pendingConnectionId ?: return@collect
+            val conn = conns.firstOrNull { it.id == id } ?: return@collect
+            com.portpilot.app.service.WidgetLauncher.pendingConnectionId = null
+            viewModel.connect(conn)
+            selectedScreen = AppScreen.Terminal
+        }
+    }
+
     val connectedConn = connections.firstOrNull { it.id == selectedConnection?.id && it.isConnected }
         ?: connections.firstOrNull { it.isConnected }
 

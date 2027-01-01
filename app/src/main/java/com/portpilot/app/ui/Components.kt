@@ -1,6 +1,8 @@
 package com.portpilot.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -41,6 +43,11 @@ fun ConnectionForm(
     onStartupCommandChange: (String) -> Unit,
     savedSshKeys: List<com.portpilot.app.data.SshKeyRecord> = emptyList(),
     onUseSavedKey: (com.portpilot.app.data.SshKeyRecord?) -> Unit = {},
+    terminalFontSize: String? = null,
+    onTerminalFontSizeChange: (String?) -> Unit = {},
+    terminalColorScheme: String? = null,
+    onTerminalColorSchemeChange: (String?) -> Unit = {},
+    onNotesChange: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var savedKeyMenuExpanded by remember { mutableStateOf(false) }
@@ -274,6 +281,94 @@ fun ConnectionForm(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Terminal overrides for this connection (leave on Default to use global settings)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ConnectionDropdownField(
+                    label = "Font size",
+                    value = terminalFontSize,
+                    items = listOf("Small", "Medium", "Large"),
+                    onSelect = onTerminalFontSizeChange,
+                    modifier = Modifier.weight(1f)
+                )
+                ConnectionDropdownField(
+                    label = "Color scheme",
+                    value = terminalColorScheme,
+                    items = com.portpilot.app.terminal.TerminalSchemes.names,
+                    onSelect = onTerminalColorSchemeChange,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = connection.notes.orEmpty(),
+                onValueChange = onNotesChange,
+                label = { Text("Notes (optional)") },
+                placeholder = { Text("e.g. root DB lives in /srv/backup — rotate monthly") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 4
+            )
+        }
+    }
+}
+
+/** Compact dropdown for optional (nullable) connection fields; null renders as "Default". */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectionDropdownField(
+    label: String,
+    value: String?,
+    items: List<String>,
+    onSelect: (String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        OutlinedTextField(
+            value = value ?: "Default",
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            singleLine = true,
+            trailingIcon = {
+                IconButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "▲" else "▼", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        // Transparent overlay so tapping anywhere on the field opens the menu.
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { expanded = true }
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Default (use global setting)") },
+                onClick = {
+                    expanded = false
+                    onSelect(null)
+                }
+            )
+            items.forEach { item ->
+                DropdownMenuItem(
+                    text = { Text(item) },
+                    onClick = {
+                        expanded = false
+                        onSelect(item)
+                    }
+                )
+            }
         }
     }
 }

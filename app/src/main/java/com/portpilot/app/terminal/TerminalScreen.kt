@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -17,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,6 +38,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -53,6 +57,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.portpilot.app.AppViewModel
@@ -120,14 +125,16 @@ fun TerminalScreen(
         else -> 14f
     }
 
-    var fontSize by remember { mutableStateOf(fontSizeFor(settings.terminalFontSize)) }
+    // Per-connection font override wins over the global setting.
+    val resolvedFontSizeSetting = currentConnection?.terminalFontSize ?: settings.terminalFontSize
+    var fontSize by remember { mutableStateOf(fontSizeFor(resolvedFontSizeSetting)) }
     var showToolbar by remember { mutableStateOf(true) }
     var isSplitScreen by remember { mutableStateOf(false) }
     var gridLabel by remember { mutableStateOf("${model.cols}×${model.rows}") }
     val splitModel = remember { TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS) }
 
-    LaunchedEffect(settings.terminalFontSize) {
-        fontSize = fontSizeFor(settings.terminalFontSize)
+    LaunchedEffect(resolvedFontSizeSetting) {
+        fontSize = fontSizeFor(resolvedFontSizeSetting)
     }
 
     LaunchedEffect(session?.connectionId) {
@@ -165,9 +172,11 @@ fun TerminalScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
-    // Active terminal color scheme (Settings → Appearance → Terminal color scheme)
-    val scheme = remember(settings.terminalColorScheme) {
-        TerminalSchemes.forName(settings.terminalColorScheme)
+    // Active terminal color scheme — the connection's override wins over the
+    // global setting (Settings → Appearance → Terminal color scheme).
+    val resolvedSchemeName = currentConnection?.terminalColorScheme ?: settings.terminalColorScheme
+    val scheme = remember(resolvedSchemeName) {
+        TerminalSchemes.forName(resolvedSchemeName)
     }
 
     // ---- Transcript export / share -------------------------------------
@@ -233,6 +242,13 @@ fun TerminalScreen(
         showSearch = false
         model.clearSearch()
     }
+
+    // ---- Tap-to-open links ------------------------------------------------
+    var pendingLink by remember { mutableStateOf<String?>(null) }
+
+    // ---- Snippets quick access ---------------------------------------------
+    val snippets by viewModel.snippets.collectAsState()
+    var showSnippetPicker by remember { mutableStateOf(false) }
 
     // requestFocus alone does not re-open a keyboard the user dismissed with
     // back — an explicit show() is required on Android, and a stale focus
@@ -519,6 +535,14 @@ fun TerminalScreen(
                     indication = null,
                     enabled = shellStarted
                 ) { showTerminalKeyboard() }
+                // Pinch to zoom the terminal font (same bounds as the A−/A+ buttons).
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, _, zoom, _ ->
+                        if (zoom != 1f) {
+                            fontSize = (fontSize * zoom).coerceIn(10f, 24f)
+                        }
+                    }
+                }
         ) {
             val paneWidthDp = if (isSplitScreen) maxWidth.value / 2f else maxWidth.value
             val viewportHeightDp = maxHeight.value
@@ -530,6 +554,9 @@ fun TerminalScreen(
             LaunchedEffect(session?.connectionId, desiredCols, desiredRows) {
                 val target = session ?: return@LaunchedEffect
                 if (target.model.cols != desiredCols || target.model.rows != desiredRows) {
+                    // Coalesce rapid size changes (pinch zoom frames, keyboard
+                    // animations) into a single PTY resize once they settle.
+                    delay(150)
                     viewModel.resizeTerminal(target.connectionId, desiredCols, desiredRows)
                 }
                 gridLabel = "${target.model.cols}×${target.model.rows}"
@@ -568,6 +595,7 @@ fun TerminalScreen(
                         fontSize = fontSize,
                         showCursor = shellStarted,
                         scheme = scheme,
+                        onLinkTap = { pendingLink = TerminalLinks.normalize(it) },
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     TerminalDisplay(
@@ -575,6 +603,7 @@ fun TerminalScreen(
                         fontSize = fontSize,
                         showCursor = false,
                         scheme = scheme,
+                        onLinkTap = { pendingLink = TerminalLinks.normalize(it) },
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
@@ -584,6 +613,7 @@ fun TerminalScreen(
                     fontSize = fontSize,
                     showCursor = shellStarted,
                     scheme = scheme,
+                    onLinkTap = { pendingLink = TerminalLinks.normalize(it) },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -818,6 +848,13 @@ fun TerminalScreen(
             ) {
                 Text(if (showToolbar) "Hide keys" else "Keys", style = MaterialTheme.typography.labelSmall)
             }
+            TextButton(
+                onClick = { showSnippetPicker = true },
+                contentPadding = PaddingValues(horizontal = 5.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Text("SNIP", style = MaterialTheme.typography.labelSmall)
+            }
             IconButton(
                 onClick = {
                     // Reliable way to bring the keyboard back, independent of
@@ -844,6 +881,192 @@ fun TerminalScreen(
             }
         }
     }
+
+    // Tap a URL in the terminal → confirm before opening / copying.
+    pendingLink?.let { url ->
+        AlertDialog(
+            onDismissRequest = { pendingLink = null },
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_link),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Open link?") },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingLink = null
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Text("Open")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(url))
+                    pendingLink = null
+                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("Copy")
+                }
+            }
+        )
+    }
+
+    // Snippet quick access: insert at the prompt (nothing runs until the user
+    // presses ENTER, so destructive commands are always reviewed first).
+    if (showSnippetPicker) {
+        SnippetQuickDialog(
+            snippets = snippets,
+            enabled = sessionConnected,
+            onInsert = { command ->
+                showSnippetPicker = false
+                sendInput(command)
+                Toast.makeText(context, "Inserted — press ENTER to run", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showSnippetPicker = false }
+        )
+    }
+}
+
+@Composable
+private fun SnippetQuickDialog(
+    snippets: List<com.portpilot.app.data.Snippet>,
+    enabled: Boolean,
+    onInsert: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    // Variable values keyed by "{{name}}" placeholder.
+    var selected by remember { mutableStateOf<com.portpilot.app.data.Snippet?>(null) }
+    var values by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    fun substitute(snippet: com.portpilot.app.data.Snippet): String {
+        var command = snippet.command
+        snippet.variables.forEach { variable ->
+            command = command.replace("{{$variable}}", values[variable].orEmpty())
+        }
+        return command
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                painter = painterResource(R.drawable.ic_terminal),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Snippets") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (snippets.isEmpty()) {
+                    Text(
+                        text = "No snippets yet. Create them in Settings → Tools → Command Library.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                selected?.let { snippet ->
+                    Text(
+                        text = snippet.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    snippet.variables.forEach { variable ->
+                        OutlinedTextField(
+                            value = values[variable].orEmpty(),
+                            onValueChange = { new -> values = values + (variable to new) },
+                            label = { Text(variable) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        )
+                    }
+                    Text(
+                        text = substitute(snippet),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "The command is typed at the prompt but NOT executed — review it, then press ENTER.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (selected == null) {
+                    snippets.forEach { snippet ->
+                        TextButton(
+                            onClick = {
+                                selected = snippet
+                                values = emptyMap()
+                            },
+                            enabled = enabled,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.Start
+                            ) {
+                                Text(
+                                    text = snippet.name,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = snippet.command,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    selected?.let { snippet -> onInsert(substitute(snippet)) }
+                    selected = null
+                },
+                enabled = enabled && selected != null
+            ) {
+                Text("Insert")
+            }
+        },
+        dismissButton = {
+            Row {
+                if (selected != null) {
+                    TextButton(onClick = { selected = null }) {
+                        Text("Back")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -852,6 +1075,7 @@ private fun TerminalDisplay(
     fontSize: Float,
     showCursor: Boolean,
     scheme: TerminalScheme,
+    onLinkTap: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val snapshot by model.display.collectAsState()
@@ -949,7 +1173,8 @@ private fun TerminalDisplay(
                         fontSize = fontSize,
                         cursorCol = if (isCursorRow) snapshot.cursorCol else null,
                         scheme = scheme,
-                        highlights = rowMatches
+                        highlights = rowMatches,
+                        onLinkTap = onLinkTap
                     )
                 }
             }
@@ -991,8 +1216,11 @@ private fun TerminalRow(
     fontSize: Float,
     cursorCol: Int?,
     scheme: TerminalScheme,
-    highlights: List<Triple<Int, Int, Boolean>> = emptyList()
+    highlights: List<Triple<Int, Int, Boolean>> = emptyList(),
+    onLinkTap: (String) -> Unit = {}
 ) {
+    var layoutResult by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    val plainText = cells.joinToString("") { it.char.toString() }
     val annotated = buildAnnotatedString {
         var i = 0
         while (i < cells.size) {
@@ -1054,6 +1282,18 @@ private fun TerminalRow(
                 end.coerceIn(0, cells.size)
             )
         }
+
+        // URLs become tappable: annotation carries the link, subtle underline
+        // marks it. Terminal colors are left untouched. (Links are detected on
+        // the plain text, which is exactly what the builder appends.)
+        for (link in TerminalLinks.detect(plainText)) {
+            addStringAnnotation("URL", link.url, link.start, link.end)
+            addStyle(
+                SpanStyle(textDecoration = TextDecoration.Underline),
+                link.start,
+                link.end
+            )
+        }
     }
 
     Text(
@@ -1064,7 +1304,19 @@ private fun TerminalRow(
             lineHeight = (fontSize * 1.25f).sp,
             color = scheme.foreground
         ),
-        modifier = Modifier.fillMaxWidth()
+        onTextLayout = { layoutResult = it },
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                detectTapGestures { position ->
+                    layoutResult?.let { layout ->
+                        val offset = layout.getOffsetForPosition(position)
+                        annotated.getStringAnnotations("URL", offset, offset)
+                            .firstOrNull()
+                            ?.let { annotation -> onLinkTap(annotation.item) }
+                    }
+                }
+            }
     )
 }
 

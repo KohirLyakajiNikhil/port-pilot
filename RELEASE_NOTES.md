@@ -1,5 +1,26 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.8.0 (build 27) - latest-dev
+
+**Assets:** app-release.apk (signed with the dedicated release key), app-release.aab (Play Store bundle), app-debug.apk
+
+### Added
+
+- **Home-screen widget** — "Port Pilot Favorites": up to four favorite hosts with one-tap connect (the app opens straight into the terminal and starts the session). The widget refreshes whenever the host list changes.
+- **Remote file editor** — every file row in the SFTP browser has an Edit action: loads the file over SFTP into a monospace editor, with unsaved-changes indicator and Save-back streaming. Guards refuse files over 512 KB and binary content instead of showing hex garbage.
+- **SFTP folder upload** — new folder icon in the toolbar: pick a folder from your phone and the whole tree uploads recursively (subdirectories created on the server, clear per-batch toasts). Depth and file-count caps (20 / 5000) prevent runaway walks.
+- **SFTP folder download** — a per-row download button on directories pulls the whole remote tree into `/sdcard/Download/<name>`; symlinks are skipped so link loops can never recurse forever.
+- **Links in the terminal are tappable** — URLs (and `www.` links) are underlined; tapping one asks Open / Copy first, nothing launches without confirmation.
+- **Pinch-to-zoom terminal font** — pinch anywhere in the terminal to resize; PTY resizes are debounced so full-screen apps stay stable.
+- **Snippets in the terminal** — a SNIP button next to the keys toolbar lists your saved commands, prompts for `{{variable}}` values, and *types* the command at the prompt without executing it (press ENTER to run — destructive commands are always reviewed).
+- **Per-connection terminal overrides** — connection editor → Advanced: font size and color scheme per host (leave on Default for the global setting), plus a free-form Notes field.
+
+### Testing
+
+- New unit tests for terminal URL detection (trailing punctuation trimming, scheme normalization, multi-link lines, false positives). Full suite: 130 tests, 130 pass.
+
+---
+
 ## Port Pilot v1.7.1 (build 26) - latest-dev
 
 ### Fixed

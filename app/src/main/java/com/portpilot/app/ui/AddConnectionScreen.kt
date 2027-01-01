@@ -56,6 +56,9 @@ fun AddConnectionScreen(
     var tagsInput by remember(initialId) { mutableStateOf(initialConnection?.tags?.joinToString(",").orEmpty()) }
     var isFavorite by remember(initialId) { mutableStateOf(initialConnection?.isFavorite ?: false) }
     var startupCommand by remember(initialId) { mutableStateOf(initialConnection?.startupCommand.orEmpty()) }
+    var terminalFontSize by remember(initialId) { mutableStateOf(initialConnection?.terminalFontSize) }
+    var terminalColorScheme by remember(initialId) { mutableStateOf(initialConnection?.terminalColorScheme) }
+    var notes by remember(initialId) { mutableStateOf(initialConnection?.notes.orEmpty()) }
 
     val context = LocalContext.current
     val keyFilePicker = rememberLauncherForActivityResult(
@@ -198,7 +201,10 @@ fun AddConnectionScreen(
                 autoReconnect = autoReconnect,
                 maxReconnectAttempts = original?.maxReconnectAttempts ?: 5,
                 reconnectDelaySeconds = original?.reconnectDelaySeconds ?: 10,
-                startupCommand = startupCommand.trim().ifBlank { null }
+                startupCommand = startupCommand.trim().ifBlank { null },
+                terminalFontSize = terminalFontSize,
+                terminalColorScheme = terminalColorScheme,
+                notes = notes.trim().ifBlank { null }
             ),
             isEditing = isEditing,
             existingCredentialAvailable = existingCredentialForCurrentMethod,
@@ -219,6 +225,11 @@ fun AddConnectionScreen(
             onKeepAliveChange = { keepAlive = it.filter(Char::isDigit).take(3) },
             onBrowseKey = { runCatching { keyFilePicker.launch(arrayOf("*/*")) } },
             onStartupCommandChange = { startupCommand = it },
+            terminalFontSize = terminalFontSize,
+            onTerminalFontSizeChange = { terminalFontSize = it },
+            terminalColorScheme = terminalColorScheme,
+            onTerminalColorSchemeChange = { terminalColorScheme = it },
+            onNotesChange = { notes = it },
             savedSshKeys = savedSshKeys,
             onUseSavedKey = { key ->
                 if (key != null) {
@@ -372,7 +383,10 @@ fun AddConnectionScreen(
                             autoReconnect = autoReconnect,
                             maxReconnectAttempts = original?.maxReconnectAttempts ?: 5,
                             reconnectDelaySeconds = original?.reconnectDelaySeconds ?: 10,
-                            startupCommand = startupCommand.trim().ifBlank { null }
+                            startupCommand = startupCommand.trim().ifBlank { null },
+                            terminalFontSize = terminalFontSize,
+                            terminalColorScheme = terminalColorScheme,
+                            notes = notes.trim().ifBlank { null }
                         )
                     )
                 },

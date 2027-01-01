@@ -188,6 +188,9 @@ object ConnectionRepository {
             put("compression", c.compression)
             put("compressionLevel", c.compressionLevel)
             put("startupCommand", c.startupCommand ?: "")
+            put("terminalFontSize", c.terminalFontSize ?: "")
+            put("terminalColorScheme", c.terminalColorScheme ?: "")
+            put("notes", c.notes ?: "")
         }
     }
 
@@ -233,7 +236,10 @@ object ConnectionRepository {
             reconnectDelaySeconds = obj.optInt("reconnectDelaySeconds", 10),
             compression = obj.optBoolean("compression", false),
             compressionLevel = obj.optInt("compressionLevel", 6).coerceIn(1, 9),
-            startupCommand = obj.optString("startupCommand").ifBlank { null }
+            startupCommand = obj.optString("startupCommand").ifBlank { null },
+            terminalFontSize = obj.optString("terminalFontSize").ifBlank { null },
+            terminalColorScheme = obj.optString("terminalColorScheme").ifBlank { null },
+            notes = obj.optString("notes").ifBlank { null }
         )
     }
 

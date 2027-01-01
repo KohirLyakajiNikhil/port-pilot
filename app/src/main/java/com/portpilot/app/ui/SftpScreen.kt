@@ -76,6 +76,7 @@ private fun SftpConnectedContent(
     var renameDraft by remember { mutableStateOf("") }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var editTarget by remember { mutableStateOf<SftpFile?>(null) }
 
     LaunchedEffect(state.path) {
         runCatching {
@@ -201,6 +202,72 @@ private fun SftpConnectedContent(
     ) { uris ->
         if (!uris.isNullOrEmpty()) {
             uploadNext(uris, 0, 0, 0)
+        }
+    }
+
+    // Copies a SAF document tree into the app cache (so the SFTP layer works
+    // with plain Files) and uploads it recursively as "<current dir>/<name>".
+    fun copyTreeToCache(treeUri: Uri, dest: File): Int {
+        val root = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, treeUri)
+            ?: return 0
+        fun copyDir(doc: androidx.documentfile.provider.DocumentFile, target: File): Int {
+            target.mkdirs()
+            var count = 0
+            for (child in doc.listFiles()) {
+                val name = child.name ?: continue
+                val childFile = File(target, name)
+                if (child.isDirectory) {
+                    count += copyDir(child, childFile)
+                } else if (child.isFile) {
+                    runCatching {
+                        context.contentResolver.openInputStream(child.uri)?.use { input ->
+                            childFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        count++
+                    }
+                }
+            }
+            return count
+        }
+        return copyDir(root, dest)
+    }
+
+    val uploadFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val staged = runCatching {
+                withContext(Dispatchers.IO) {
+                    val rootName = androidx.documentfile.provider.DocumentFile
+                        .fromTreeUri(context, uri)?.name ?: "folder"
+                    val dest = File(context.cacheDir, "folder-upload-${System.currentTimeMillis()}")
+                    val count = copyTreeToCache(uri, dest)
+                    if (count == 0) error("The picked folder has no files")
+                    dest to rootName
+                }
+            }
+            val (dest, rootName) = staged.getOrElse { e ->
+                Toast.makeText(
+                    context,
+                    "Folder upload failed: ${e.message ?: "unknown error"}",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            val remoteTarget = state.path.ifBlank { "/" }.trimEnd('/') + "/" + rootName
+            viewModel.uploadDirectory(dest.absolutePath, remoteTarget) { result ->
+                dest.deleteRecursively()
+                result.onSuccess { n ->
+                    Toast.makeText(context, "Uploaded $n file(s) to $remoteTarget", Toast.LENGTH_LONG).show()
+                }.onFailure { e ->
+                    Toast.makeText(
+                        context,
+                        "Folder upload failed: ${e.message ?: "unknown error"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         }
     }
 
@@ -348,6 +415,15 @@ private fun SftpConnectedContent(
                         contentDescription = "Upload files"
                     )
                 }
+                IconButton(onClick = {
+                    runCatching { uploadFolderLauncher.launch(null) }
+                        .onFailure { Toast.makeText(context, "No folder picker available", Toast.LENGTH_SHORT).show() }
+                }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_folder),
+                        contentDescription = "Upload folder"
+                    )
+                }
                 IconButton(onClick = { showNewFolderDialog = true }) {
                     Icon(
                         painter = painterResource(R.drawable.ic_add),
@@ -469,6 +545,48 @@ private fun SftpConnectedContent(
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(20.dp)
                                         )
+                                    } else if (file.isDirectory) {
+                                        IconButton(
+                                            onClick = {
+                                                val folderName = file.name ?: "folder"
+                                                val localTarget = "/sdcard/Download/$folderName"
+                                                viewModel.downloadDirectory(file.path ?: "", localTarget) { result ->
+                                                    result.onSuccess { n ->
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Downloaded $n file(s) to $localTarget",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }.onFailure { e ->
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Folder download failed: ${e.message ?: "unknown error"}",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_arrow_downward),
+                                                contentDescription = "Download folder ${file.name}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else {
+                                        IconButton(
+                                            onClick = { editTarget = file },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_edit),
+                                                contentDescription = "Edit ${file.name}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 HorizontalDivider()
@@ -533,6 +651,155 @@ private fun SftpConnectedContent(
             onDismiss = { isTransferDrawerOpen = false },
             transfers = transfers
         )
+    }
+
+    editTarget?.let { file ->
+        SftpEditorOverlay(
+            viewModel = viewModel,
+            file = file,
+            onClose = { editTarget = null }
+        )
+    }
+}
+
+/**
+ * Full-screen remote text file editor: loads the file over SFTP, allows
+ * editing, and streams the content back on Save.
+ */
+@Composable
+private fun SftpEditorOverlay(
+    viewModel: AppViewModel,
+    file: SftpFile,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var content by remember { mutableStateOf<String?>(null) }
+    var savedContent by remember { mutableStateOf("") }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(file.path) {
+        viewModel.readRemoteTextFile(file.path ?: "") { result ->
+            result.onSuccess { text ->
+                content = text
+                savedContent = text
+            }.onFailure { error ->
+                loadError = error.message ?: "Could not read the file"
+            }
+        }
+    }
+
+    val dirty = content != null && content != savedContent
+
+    fun save() {
+        val text = content ?: return
+        saving = true
+        viewModel.writeRemoteTextFile(file.path ?: "", text) { result ->
+            saving = false
+            if (result.isSuccess) {
+                savedContent = text
+                Toast.makeText(context, "Saved to ${file.name}", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    context,
+                    "Save failed: ${result.exceptionOrNull()?.message ?: "unknown error"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Editor header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_downward),
+                        contentDescription = "Close editor"
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = file.name ?: "file",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when {
+                            loadError != null -> "Not loaded"
+                            dirty && saving -> "Saving…"
+                            dirty -> "Unsaved changes"
+                            else -> (file.path ?: "") + " · " + (content?.length ?: 0) + " chars"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (dirty) MaterialTheme.colorScheme.warning
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(onClick = { save() }, enabled = dirty && !saving) {
+                    Text("Save")
+                }
+            }
+            HorizontalDivider()
+
+            when {
+                loadError != null -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_error_outline),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = loadError ?: "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        OutlinedButton(onClick = onClose) { Text("Close") }
+                    }
+                }
+                content == null -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                else -> {
+                    OutlinedTextField(
+                        value = content ?: "",
+                        onValueChange = { content = it },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontSize = androidx.compose.ui.unit.TextUnit(
+                                13f,
+                                androidx.compose.ui.unit.TextUnitType.Sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                }
+            }
+        }
     }
 }
 
