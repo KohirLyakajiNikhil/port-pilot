@@ -3,8 +3,11 @@ package com.portpilot.app.terminal
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
@@ -60,6 +63,9 @@ import com.portpilot.app.util.PortPilotLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 const val TERMINAL_ROWS = 24
 const val TERMINAL_COLS = 80
@@ -158,6 +164,75 @@ fun TerminalScreen(
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+
+    // Active terminal color scheme (Settings → Appearance → Terminal color scheme)
+    val scheme = remember(settings.terminalColorScheme) {
+        TerminalSchemes.forName(settings.terminalColorScheme)
+    }
+
+    // ---- Transcript export / share -------------------------------------
+    var pendingTranscript by remember { mutableStateOf<String?>(null) }
+    val saveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val text = pendingTranscript
+        if (uri == null || text == null) return@rememberLauncherForActivityResult
+        pendingTranscript = null
+        val result = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(text.toByteArray(Charsets.UTF_8))
+            } ?: error("Could not open the selected file")
+        }
+        Toast.makeText(
+            context,
+            if (result.isSuccess) "Transcript saved"
+            else "Save failed: ${result.exceptionOrNull()?.message ?: "unknown error"}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun transcriptFileName(): String {
+        val host = (currentConnection?.name ?: "terminal")
+            .replace(Regex("[^A-Za-z0-9_-]+"), "-").trim('-').take(40)
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        return "port-pilot-$host-$stamp.txt"
+    }
+
+    fun saveTranscript() {
+        val text = model.getTranscriptText()
+        if (text.isBlank()) {
+            Toast.makeText(context, "Terminal is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingTranscript = text
+        runCatching { saveLauncher.launch(transcriptFileName()) }
+            .onFailure { Toast.makeText(context, "No file picker available", Toast.LENGTH_SHORT).show() }
+    }
+
+    fun shareTranscript() {
+        val text = model.getTranscriptText()
+        if (text.isBlank()) {
+            Toast.makeText(context, "Terminal is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, transcriptFileName())
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share terminal transcript"))
+        }.onFailure {
+            Toast.makeText(context, "No app available to share with", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---- Scrollback search ----------------------------------------------
+    var showSearch by remember { mutableStateOf(false) }
+    fun closeSearch() {
+        showSearch = false
+        model.clearSearch()
+    }
 
     // requestFocus alone does not re-open a keyboard the user dismissed with
     // back — an explicit show() is required on Android, and a stale focus
@@ -371,6 +446,63 @@ fun TerminalScreen(
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
+            IconButton(
+                onClick = {
+                    if (showSearch) closeSearch() else showSearch = true
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_search),
+                    contentDescription = if (showSearch) "Close search" else "Search scrollback",
+                    tint = if (showSearch) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Box {
+                var showTranscriptMenu by remember { mutableStateOf(false) }
+                IconButton(
+                    onClick = { showTranscriptMenu = true },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Text(
+                        text = "⋮",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = showTranscriptMenu,
+                    onDismissRequest = { showTranscriptMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Save transcript…") },
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_insert_drive_file),
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showTranscriptMenu = false
+                            saveTranscript()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share transcript") },
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_send),
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showTranscriptMenu = false
+                            shareTranscript()
+                        }
+                    )
+                }
+            }
         }
         HorizontalDivider()
 
@@ -381,7 +513,7 @@ fun TerminalScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(Color(0xFF000000))
+                .background(scheme.background)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -435,12 +567,14 @@ fun TerminalScreen(
                         model = model,
                         fontSize = fontSize,
                         showCursor = shellStarted,
+                        scheme = scheme,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     TerminalDisplay(
                         model = splitModel,
                         fontSize = fontSize,
                         showCursor = false,
+                        scheme = scheme,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
@@ -449,6 +583,7 @@ fun TerminalScreen(
                     model = model,
                     fontSize = fontSize,
                     showCursor = shellStarted,
+                    scheme = scheme,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -541,6 +676,98 @@ fun TerminalScreen(
                     },
                 enabled = shellStarted
             )
+
+            // ---- Scrollback search bar (overlay, does not shift the grid) ----
+            if (showSearch && session != null) {
+                val searchState by model.searchState.collectAsState()
+                var searchQuery by remember(session?.connectionId) { mutableStateOf(searchState.query) }
+                val searchFocus = remember { FocusRequester() }
+                LaunchedEffect(showSearch) {
+                    if (showSearch) {
+                        delay(80)
+                        searchFocus.requestFocus()
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_search),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { new ->
+                                searchQuery = new
+                                model.setSearchQuery(new)
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { model.searchNext() }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFocus)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (searchState.hasMatches)
+                                "${searchState.currentIndex + 1}/${searchState.matches.size}"
+                            else if (searchQuery.isBlank()) "" else "0/0",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        IconButton(onClick = { model.searchPrevious() }, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_arrow_upward),
+                                contentDescription = "Previous match",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(onClick = { model.searchNext() }, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_arrow_downward),
+                                contentDescription = "Next match",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                searchQuery = ""
+                                closeSearch()
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Text(
+                                text = "×",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (showToolbar) {
@@ -624,11 +851,16 @@ private fun TerminalDisplay(
     model: TerminalModel,
     fontSize: Float,
     showCursor: Boolean,
+    scheme: TerminalScheme,
     modifier: Modifier = Modifier
 ) {
     val snapshot by model.display.collectAsState()
+    val searchState by model.searchState.collectAsState()
     val listState = rememberLazyListState()
     var followOutput by remember { mutableStateOf(true) }
+    val matchesByLine = remember(searchState) {
+        searchState.matches.groupBy { it.line }
+    }
 
     // While the user is reading history, do not yank the view back to the
     // prompt on new output. Follow the tail again once they scroll to the end.
@@ -684,6 +916,16 @@ private fun TerminalDisplay(
             }
         }
 
+        // Jump to the active search match whenever the user navigates matches.
+        LaunchedEffect(searchState.currentIndex, searchState.matches.size) {
+            if (!searchState.active) return@LaunchedEffect
+            val match = searchState.matches.getOrNull(searchState.currentIndex) ?: return@LaunchedEffect
+            if (snapshot.alternateScreen) return@LaunchedEffect
+            if (snapshot.lines.isEmpty()) return@LaunchedEffect
+            val target = (match.line - visibleRows / 3).coerceIn(0, snapshot.lines.lastIndex)
+            listState.scrollToItem(target)
+        }
+
         SelectionContainer {
             LazyColumn(
                 state = listState,
@@ -695,10 +937,19 @@ private fun TerminalDisplay(
                     key = { index, row -> "$index|${row.hashCode()}" }
                 ) { index, row ->
                     val isCursorRow = showCursor && !snapshot.cursorHidden && index == snapshot.cursorLine
+                    val rowMatches = if (searchState.active) {
+                        matchesByLine[index].orEmpty().map { m ->
+                            Triple(m.startCol, m.endCol, searchState.matches.getOrNull(searchState.currentIndex) == m)
+                        }
+                    } else {
+                        emptyList()
+                    }
                     TerminalRow(
                         cells = row,
                         fontSize = fontSize,
-                        cursorCol = if (isCursorRow) snapshot.cursorCol else null
+                        cursorCol = if (isCursorRow) snapshot.cursorCol else null,
+                        scheme = scheme,
+                        highlights = rowMatches
                     )
                 }
             }
@@ -723,31 +974,24 @@ private fun TerminalDisplay(
 private val DefaultTerminalFg = Color(0xFFE2E8F0)
 private val DefaultTerminalBg = Color(0xFF000000)
 
-// The parser keeps the classic dim ANSI 30-37 palette (asserted by tests),
-// which is nearly illegible on a black phone screen (dark blue, dark green,
-// pure black, ...). Remap those exact colors to brighter equivalents at render
-// time only, leaving 256-color / truecolor output untouched.
-private val DimAnsiToReadable = mapOf(
-    0xFF000000.toInt() to Color(0xFF94A3B8),
-    0xFF800000.toInt() to Color(0xFFF87171),
-    0xFF008000.toInt() to Color(0xFF4ADE80),
-    0xFF808000.toInt() to Color(0xFFFACC15),
-    0xFF000080.toInt() to Color(0xFF60A5FA),
-    0xFF800080.toInt() to Color(0xFFC084FC),
-    0xFF008080.toInt() to Color(0xFF2DD4BF),
-    0xFFC0C0C0.toInt() to Color(0xFFE2E8F0)
-)
-
-private fun readableForeground(color: Color?): Color? {
+/**
+ * Maps a cell color through the active scheme's palette at render time. The
+ * parser stores classic ANSI colors; each scheme translates them to its own
+ * palette. Colors outside the canonical set (256-cube, truecolor, and for the
+ * classic scheme the bright/basic ramp) pass through untouched.
+ */
+private fun schemeForeground(color: Color?, scheme: TerminalScheme): Color? {
     if (color == null) return null
-    return DimAnsiToReadable[color.toArgb()] ?: color
+    return scheme.remap[color.toArgb()] ?: color
 }
 
 @Composable
 private fun TerminalRow(
     cells: List<TerminalCell>,
     fontSize: Float,
-    cursorCol: Int?
+    cursorCol: Int?,
+    scheme: TerminalScheme,
+    highlights: List<Triple<Int, Int, Boolean>> = emptyList()
 ) {
     val annotated = buildAnnotatedString {
         var i = 0
@@ -768,10 +1012,10 @@ private fun TerminalRow(
                 }
             }
 
-            val fgColor = readableForeground(cell.foreground) ?: DefaultTerminalFg
-            val bgColor = cell.background ?: DefaultTerminalBg
-            val displayColor = if (cell.reverse) bgColor else fgColor
-            val displayBg = if (cell.reverse) fgColor else cell.background
+            val fgColor = schemeForeground(cell.foreground, scheme) ?: scheme.foreground
+            val bgColor = if (scheme.remapBackground) schemeForeground(cell.background, scheme) else cell.background
+            val displayColor = if (cell.reverse) bgColor ?: scheme.background else fgColor
+            val displayBg = if (cell.reverse) fgColor else bgColor
 
             val text = cells.subList(i, end).joinToString("") { it.char.toString() }
             pushStyle(
@@ -791,9 +1035,23 @@ private fun TerminalRow(
         // up with the row regardless of scrollback/wrapping.
         if (cursorCol != null && cursorCol in cells.indices) {
             addStyle(
-                SpanStyle(color = Color(0xFF0F172A), background = DefaultTerminalFg),
+                SpanStyle(color = scheme.cursorForeground, background = scheme.cursorBackground),
                 cursorCol,
                 cursorCol + 1
+            )
+        }
+
+        // Search highlights drawn on top: every match gets a tinted
+        // background, the active one is stronger and underlined.
+        for ((start, end, isCurrent) in highlights) {
+            if (start >= end) continue
+            addStyle(
+                SpanStyle(
+                    background = if (isCurrent) scheme.searchMatchCurrent else scheme.searchMatch,
+                    textDecoration = if (isCurrent) TextDecoration.Underline else null
+                ),
+                start.coerceIn(0, cells.size),
+                end.coerceIn(0, cells.size)
             )
         }
     }
@@ -804,7 +1062,7 @@ private fun TerminalRow(
             fontFamily = FontFamily.Monospace,
             fontSize = fontSize.sp,
             lineHeight = (fontSize * 1.25f).sp,
-            color = DefaultTerminalFg
+            color = scheme.foreground
         ),
         modifier = Modifier.fillMaxWidth()
     )

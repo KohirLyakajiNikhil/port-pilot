@@ -258,6 +258,7 @@ sealed class BackupResult {
 data class AppSettings(
     val theme: String = "System",           // "System", "Light", "Dark"
     val terminalFontSize: String = "Medium", // "Small", "Medium", "Large"
+    val terminalColorScheme: String = "Classic Black", // TerminalSchemes names
     val connectTimeoutSeconds: Int = 15,
     val keepAliveSeconds: Int = 30,
     val autoReconnect: Boolean = false,

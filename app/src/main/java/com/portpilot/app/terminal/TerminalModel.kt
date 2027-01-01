@@ -62,6 +62,26 @@ data class ScrollbackLine(
 )
 
 /**
+ * One search result: [line] indexes the combined display list (scrollback +
+ * visible screen), columns are [startCol] inclusive / [endCol] exclusive.
+ */
+data class SearchMatch(
+    val line: Int,
+    val startCol: Int,
+    val endCol: Int
+)
+
+/** Immutable search state published to the terminal UI. */
+data class TerminalSearchState(
+    val query: String = "",
+    val active: Boolean = false,
+    val matches: List<SearchMatch> = emptyList(),
+    val currentIndex: Int = -1
+) {
+    val hasMatches: Boolean get() = matches.isNotEmpty()
+}
+
+/**
  * Immutable view of what should be drawn: scrollback lines followed by the
  * visible screen (or only the visible screen while the alternate buffer is
  * active), plus the cursor position in that combined list.
@@ -123,10 +143,11 @@ class TerminalModel(rows: Int, cols: Int) {
     var selectionEnd: Int = -1
     var isSelecting: Boolean = false
 
-    // Search
-    var searchQueryText: String = ""
-    var searchMatches: MutableList<Int> = mutableListOf()  // linear indices
-    var searchCurrentIndex: Int = -1
+    // Search across scrollback + visible screen. Line indices refer to the
+    // combined display list (scrollback lines first, then screen rows) so the
+    // UI can highlight a match and scroll straight to it.
+    private val _searchState = MutableStateFlow(TerminalSearchState())
+    val searchState: StateFlow<TerminalSearchState> = _searchState.asStateFlow()
 
     private fun snapshotScreen(): List<List<TerminalCell>> =
         cells.map { row -> row.map { it.copy() } }
@@ -694,44 +715,74 @@ class TerminalModel(rows: Int, cols: Int) {
 
     // ------------------------------------------------------------------ Search
 
+    /**
+     * Sets the search query and recomputes matches over scrollback + visible
+     * screen (case-insensitive). An empty/blank query clears the search.
+     */
     fun setSearchQuery(query: String) {
-        searchQueryText = query
-        searchMatches.clear()
-        searchCurrentIndex = -1
-        if (query.isNotBlank()) {
-            val q = query.lowercase()
-            for (r in cells.indices) {
-                for (c in cells[r].indices) {
-                    val cell = cells[r][c]
-                    if (cell.char.toString().lowercase().contains(q)) {
-                        searchMatches.add(r * cols + c)
-                    }
-                }
-            }
-            if (searchMatches.isNotEmpty()) {
-                searchCurrentIndex = 0
-            }
+        if (query.isBlank()) {
+            clearSearch()
+            return
         }
+        val matches = computeMatches(query)
+        val current = if (matches.isEmpty()) -1 else 0
+        _searchState.value = TerminalSearchState(
+            query = query,
+            active = true,
+            matches = matches,
+            currentIndex = current
+        )
     }
 
+    /** Moves to the next match (wrapping around). */
     fun searchNext() {
-        if (searchMatches.isEmpty()) return
-        searchCurrentIndex = (searchCurrentIndex + 1) % searchMatches.size
+        val state = _searchState.value
+        if (state.matches.isEmpty()) return
+        val next = (state.currentIndex + 1) % state.matches.size
+        _searchState.value = state.copy(currentIndex = next)
     }
 
+    /** Moves to the previous match (wrapping around). */
     fun searchPrevious() {
-        if (searchMatches.isEmpty()) return
-        searchCurrentIndex = (searchCurrentIndex - 1 + searchMatches.size) % searchMatches.size
-    }
-
-    fun getSearchMatchAt(index: Int): Int? {
-        return searchMatches.getOrNull(index)
+        val state = _searchState.value
+        if (state.matches.isEmpty()) return
+        val previous = (state.currentIndex - 1 + state.matches.size) % state.matches.size
+        _searchState.value = state.copy(currentIndex = previous)
     }
 
     fun clearSearch() {
-        searchQueryText = ""
-        searchMatches.clear()
-        searchCurrentIndex = -1
+        _searchState.value = TerminalSearchState()
+    }
+
+    private fun computeMatches(query: String): List<SearchMatch> {
+        val result = mutableListOf<SearchMatch>()
+        val q = query.lowercase()
+        val qLength = q.length
+        if (qLength == 0) return result
+
+        val lines = ArrayList<List<TerminalCell>>(
+            (if (alternateScreen) 0 else scrollback.size) + rows
+        )
+        if (!alternateScreen) {
+            for (line in scrollback) lines.add(line.cells)
+        }
+        for (row in cells) lines.add(row.toList())
+
+        val textBuilder = StringBuilder()
+        lines.forEachIndexed { lineIndex, line ->
+            textBuilder.setLength(0)
+            for (cell in line) textBuilder.append(cell.char)
+            val text = textBuilder.toString()
+            val lowered = text.lowercase()
+            var from = 0
+            while (from <= lowered.length - qLength) {
+                val found = lowered.indexOf(q, from)
+                if (found < 0) break
+                result.add(SearchMatch(line = lineIndex, startCol = found, endCol = found + qLength))
+                from = found + qLength
+            }
+        }
+        return result
     }
 
     // ------------------------------------------------------------------ Accessors

@@ -489,6 +489,7 @@ object ConnectionRepository {
             val json = JSONObject().apply {
                 put("theme", settings.theme)
                 put("terminalFontSize", settings.terminalFontSize)
+                put("terminalColorScheme", settings.terminalColorScheme)
                 put("connectTimeoutSeconds", settings.connectTimeoutSeconds)
                 put("keepAliveSeconds", settings.keepAliveSeconds)
                 put("autoReconnect", settings.autoReconnect)
@@ -510,6 +511,7 @@ object ConnectionRepository {
                 AppSettings(
                     theme = json.optString("theme", "System"),
                     terminalFontSize = json.optString("terminalFontSize", "Medium"),
+                    terminalColorScheme = json.optString("terminalColorScheme", "Classic Black"),
                     connectTimeoutSeconds = json.optInt("connectTimeoutSeconds", 15),
                     keepAliveSeconds = json.optInt("keepAliveSeconds", 30),
                     autoReconnect = json.optBoolean("autoReconnect", false),

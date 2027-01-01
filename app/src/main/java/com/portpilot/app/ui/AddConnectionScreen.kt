@@ -29,6 +29,8 @@ fun AddConnectionScreen(
     val testResult = testResultState.value
     val isTestingConnection = testResult != null && testResult.status == "testing"
     val settings by viewModel.settings.collectAsState()
+    val savedSshKeys by viewModel.sshKeys.collectAsState()
+    LaunchedEffect(Unit) { viewModel.loadSshKeys() }
     var name by remember(initialId) { mutableStateOf(initialConnection?.name.orEmpty()) }
     var host by remember(initialId) { mutableStateOf(initialConnection?.host.orEmpty()) }
     var port by remember(initialId) { mutableStateOf((initialConnection?.port ?: 22).toString()) }
@@ -191,6 +193,18 @@ fun AddConnectionScreen(
             onKeepAliveChange = { keepAlive = it.filter(Char::isDigit).take(3) },
             onBrowseKey = { runCatching { keyFilePicker.launch(arrayOf("*/*")) } },
             onStartupCommandChange = { startupCommand = it },
+            savedSshKeys = savedSshKeys,
+            onUseSavedKey = { key ->
+                if (key != null) {
+                    if (key.privateKey.isNotBlank()) privateKey = key.privateKey
+                    if (key.passphrase.isNotBlank()) keyPassphrase = key.passphrase
+                    android.widget.Toast.makeText(
+                        context,
+                        "Loaded saved key \"${key.name}\"",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
             modifier = Modifier.fillMaxWidth()
         )
 

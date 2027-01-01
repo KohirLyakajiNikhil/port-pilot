@@ -26,7 +26,10 @@ import com.portpilot.app.data.DockerImage
 import com.portpilot.app.data.BackupRecord
 import com.portpilot.app.data.BackupResult
 import com.portpilot.app.data.AppSettings
+import com.portpilot.app.data.SshKeyRecord
+import com.portpilot.app.data.SshKeyRepository
 import com.portpilot.app.service.SshConnectionManager
+import com.portpilot.app.service.SshKeyGenerator
 import com.portpilot.app.service.SshService
 import com.portpilot.app.terminal.AnsiParser
 import com.portpilot.app.terminal.TERMINAL_COLS
@@ -150,6 +153,10 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     private val _settings = MutableStateFlow<AppSettings>(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    // Generated SSH identity keys (Settings → SSH → SSH Keys).
+    private val _sshKeys = MutableStateFlow<List<SshKeyRecord>>(emptyList())
+    val sshKeys: StateFlow<List<SshKeyRecord>> = _sshKeys.asStateFlow()
+
     private var statsJob: Job? = null
     private var statsInFlight = false
     private var sftpRequestId = 0L
@@ -159,11 +166,13 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     init {
         ConnectionRepository.initialize(application)
         HostKeyRepository.initialize(application)
+        SshKeyRepository.initialize(application)
         loadConnections()
         loadSnippets()
         loadAlertRules()
         loadSettings()
         loadKnownHosts()
+        loadSshKeys()
     }
 
     fun loadConnections() {
@@ -597,6 +606,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             stopStatsMonitoring()
             runCatching { ConnectionRepository.clearAllData() }
             runCatching { HostKeyRepository.clearAll() }
+            runCatching { SshKeyRepository.clearAll() }
+            _sshKeys.value = emptyList()
             _connections.value = emptyList()
             _selectedConnection.value = null
             _status.value = null
@@ -1290,6 +1301,66 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 _alerts.value = _alerts.value + alert
                 appendTerminal(listOf("— ALERT: ${rule.metric} is ${value.toInt()}% (threshold: ${rule.threshold.toInt()}%) —"))
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ SSH keys
+
+    fun loadSshKeys() {
+        viewModelScope.launch {
+            _sshKeys.value = runCatching { SshKeyRepository.listAll() }.getOrDefault(emptyList())
+        }
+    }
+
+    /**
+     * Generates a new Ed25519 key pair on-device and stores it. [onResult]
+     * receives the saved record, or null with the failure reason surfaced
+     * through [onError].
+     */
+    fun generateSshKey(
+        name: String,
+        comment: String,
+        passphrase: String,
+        onResult: (SshKeyRecord?) -> Unit,
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val record = withContext(Dispatchers.Default) {
+                runCatching {
+                    val generated = SshKeyGenerator.generate(
+                        comment = comment.ifBlank { "port-pilot" },
+                        passphrase = passphrase
+                    )
+                    SshKeyRecord(
+                        id = UUID.randomUUID().toString(),
+                        name = name.trim(),
+                        algorithm = generated.algorithm,
+                        publicKey = generated.publicKeyOpenSsh,
+                        fingerprint = generated.fingerprint,
+                        privateKey = generated.privateKeyPem,
+                        passphrase = passphrase,
+                        encrypted = generated.encrypted
+                    )
+                }
+            }
+            val saved = record.mapCatching { key ->
+                SshKeyRepository.save(key)
+                key
+            }
+            saved.onSuccess { key ->
+                loadSshKeys()
+                onResult(key)
+            }.onFailure { e ->
+                onError(e.message ?: "Could not generate the key")
+                onResult(null)
+            }
+        }
+    }
+
+    fun deleteSshKey(id: String) {
+        viewModelScope.launch {
+            runCatching { SshKeyRepository.delete(id) }
+            loadSshKeys()
         }
     }
 

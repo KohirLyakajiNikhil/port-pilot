@@ -27,7 +27,10 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +52,7 @@ fun SettingsScreen(
 ) {
     val settings by viewModel.settings.collectAsState()
     val knownHosts by viewModel.knownHosts.collectAsState()
+    val sshKeys by viewModel.sshKeys.collectAsState()
     val selectedConnection by viewModel.selectedConnection.collectAsState()
     val isConnected = viewModel.isConnected(selectedConnection?.id ?: "")
     val context = LocalContext.current
@@ -149,6 +153,15 @@ fun SettingsScreen(
                     items = listOf("Small", "Medium", "Large"),
                     onSelect = { value ->
                         viewModel.saveSettings(settings.copy(terminalFontSize = value))
+                    }
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                SettingDropdown(
+                    label = "Terminal color scheme",
+                    value = settings.terminalColorScheme,
+                    items = com.portpilot.app.terminal.TerminalSchemes.names,
+                    onSelect = { value ->
+                        viewModel.saveSettings(settings.copy(terminalColorScheme = value))
                     }
                 )
                 Spacer(modifier = Modifier.height(16.dp))
@@ -275,6 +288,25 @@ fun SettingsScreen(
                 if (expandedSshSection == "knownhosts") {
                     Spacer(modifier = Modifier.height(12.dp))
                     KnownHostsSettingsPage(viewModel = viewModel)
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsSectionButton(
+                    icon = painterResource(R.drawable.ic_key),
+                    title = "SSH Keys",
+                    subtitle = if (sshKeys.isEmpty()) "Generate an Ed25519 key on this device"
+                    else "${sshKeys.size} saved key(s)",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    isExpanded = expandedSshSection == "sshkeys",
+                    onClick = {
+                        val opening = expandedSshSection != "sshkeys"
+                        expandedSshSection = if (opening) "sshkeys" else null
+                        if (opening) viewModel.loadSshKeys()
+                    }
+                )
+                if (expandedSshSection == "sshkeys") {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SshKeysSettingsPage(viewModel = viewModel)
                     Spacer(modifier = Modifier.height(8.dp))
                 }
             }
@@ -835,6 +867,305 @@ private fun KnownHostsSettingsPage(viewModel: AppViewModel) {
             }
         )
     }
+}
+
+// =====================================================================
+// SSH Keys manager settings page
+// =====================================================================
+
+@Composable
+private fun SshKeysSettingsPage(viewModel: AppViewModel) {
+    val sshKeys by viewModel.sshKeys.collectAsState()
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var showGenerateDialog by remember { mutableStateOf(false) }
+    var deleteCandidate by remember { mutableStateOf<com.portpilot.app.data.SshKeyRecord?>(null) }
+
+    fun toast(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Text(
+            text = "SSH identity keys",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Ed25519 keys are generated entirely on this device and encrypted with your phone's secure hardware. " +
+                "Add the public key to ~/.ssh/authorized_keys on your servers, then pick the saved key in the " +
+                "connection form (SSH Key → Use saved key).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Button(
+            onClick = { showGenerateDialog = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_add),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Generate new key")
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (sshKeys.isEmpty()) {
+            Text(
+                text = "No saved keys yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        } else {
+            sshKeys.forEach { key ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    ),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_key),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = key.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${key.algorithm} · " +
+                                        if (key.encrypted) "passphrase protected" else "no passphrase",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SelectionContainer {
+                            Text(
+                                text = key.fingerprint,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        key.publicKey.substringAfter(' ').take(24).let { head ->
+                            if (head.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "$head…",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(key.publicKey))
+                                    toast("Public key copied — add it to ~/.ssh/authorized_keys")
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_content_copy),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Copy public key", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            IconButton(onClick = { deleteCandidate = key }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_delete),
+                                    contentDescription = "Delete ${key.name}",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showGenerateDialog) {
+        GenerateSshKeyDialog(
+            onGenerate = { name, comment, passphrase ->
+                showGenerateDialog = false
+                viewModel.generateSshKey(
+                    name = name,
+                    comment = comment,
+                    passphrase = passphrase,
+                    onResult = { key ->
+                        if (key != null) toast("Key \"${key.name}\" generated")
+                    },
+                    onError = { error -> toast("Key generation failed: $error") }
+                )
+            },
+            onDismiss = { showGenerateDialog = false }
+        )
+    }
+
+    deleteCandidate?.let { key ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            title = { Text("Delete key \"${key.name}\"?") },
+            text = {
+                Text(
+                    "The private key is removed from this device and cannot be recovered. " +
+                        "Connections using it will need a new key."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteSshKey(key.id)
+                        deleteCandidate = null
+                        toast("Key deleted")
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun GenerateSshKeyDialog(
+    onGenerate: (name: String, comment: String, passphrase: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var comment by remember { mutableStateOf("port-pilot") }
+    var passphrase by remember { mutableStateOf("") }
+    var confirmPassphrase by remember { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
+    var showConfirmPassphrase by remember { mutableStateOf(false) }
+
+    val nameValid = name.trim().length in 1..60
+    val passphrasesMatch = passphrase == confirmPassphrase
+    val canGenerate = nameValid && passphrasesMatch
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Generate SSH key") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Key name") },
+                    placeholder = { Text("e.g. My laptop key") },
+                    supportingText = { Text("Shown in the key list") },
+                    singleLine = true
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it },
+                    label = { Text("Comment (optional)") },
+                    placeholder = { Text("user@device") },
+                    singleLine = true
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Passphrase (optional)") },
+                    placeholder = { Text("Leave empty for no passphrase") },
+                    singleLine = true,
+                    visualTransformation = if (showPassphrase) VisualTransformation.None
+                    else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                            Icon(
+                                painter = painterResource(
+                                    if (showPassphrase) R.drawable.ic_visibility_off
+                                    else R.drawable.ic_visibility
+                                ),
+                                contentDescription = if (showPassphrase) "Hide" else "Show"
+                            )
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = confirmPassphrase,
+                    onValueChange = { confirmPassphrase = it },
+                    label = { Text("Confirm passphrase") },
+                    singleLine = true,
+                    isError = confirmPassphrase.isNotEmpty() && !passphrasesMatch,
+                    supportingText = {
+                        if (confirmPassphrase.isNotEmpty() && !passphrasesMatch) {
+                            Text("Passphrases do not match")
+                        }
+                    },
+                    visualTransformation = if (showConfirmPassphrase) VisualTransformation.None
+                    else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showConfirmPassphrase = !showConfirmPassphrase }) {
+                            Icon(
+                                painter = painterResource(
+                                    if (showConfirmPassphrase) R.drawable.ic_visibility_off
+                                    else R.drawable.ic_visibility
+                                ),
+                                contentDescription = if (showConfirmPassphrase) "Hide" else "Show"
+                            )
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "The private key never leaves this device. Export the public key to your servers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onGenerate(name.trim(), comment.trim(), passphrase) },
+                enabled = canGenerate
+            ) {
+                Text("Generate")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 // =====================================================================

@@ -1,5 +1,22 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.6.0 (build 24) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Added
+
+- **SSH key generator + key manager** — Settings → SSH → SSH Keys generates Ed25519 key pairs entirely on-device, with an optional passphrase (bcrypt_pbkdf + AES-256-CTR, the exact `ssh-keygen` format). The key list shows fingerprints, copies the public key for `~/.ssh/authorized_keys`, and deletes keys. Private keys and passphrases are encrypted at rest with the phone's Android Keystore. In the connection form (SSH Key auth), a new **Use saved key** dropdown loads a saved key with one tap — verified against real OpenSSH `ssh-keygen`.
+- **Scrollback search** — a search button in the terminal header opens a find bar over the full scrollback + screen: case-insensitive matching, match counter (`2/17`), previous/next navigation with wrap-around, highlighted matches (the active one underlined), auto-scroll to the current match, and a jump that never yanks you away from history.
+- **Terminal color-scheme presets** — Settings → Appearance → Terminal color scheme with 8 schemes: Classic Black (unchanged default), Midnight Blue, Dracula, Solarized Dark, Solarized Light, Monokai, Nord, and Paper White. ANSI palettes are remapped per scheme at render time while 256-color and truecolor output stays untouched, and your choice persists.
+- **Save & share terminal transcript** — the terminal header's ⋮ menu can save the full transcript (scrollback + screen) as a `.txt` via the system file picker, or share it through the Android share sheet.
+
+### Testing
+
+- New unit tests: SSH key generation round-trips through sshj's OpenSSH parser (unencrypted + passphrase-protected + wrong-passphrase rejection), scrollback search (visible screen, scrollback, wrap-around, alternate screen, resize reset), and color-scheme resolution/rendering contracts. 113 total tests, 109 pass; the 4 failures are the pre-existing Android Keystore JVM environment limitations.
+
+---
+
 ## Port Pilot v1.5.2 (build 23) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

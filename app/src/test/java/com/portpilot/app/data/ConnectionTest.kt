@@ -90,6 +90,13 @@ class ConnectionTest {
     }
 
     @Test
+    fun `settings terminal color scheme defaults to classic and copies`() {
+        val settings = AppSettings()
+        assertEquals("Classic Black", settings.terminalColorScheme)
+        assertEquals("Dracula", settings.copy(terminalColorScheme = "Dracula").terminalColorScheme)
+    }
+
+    @Test
     fun `pendingHostKey isChanged reflects known fingerprint`() {
         val pending = PendingHostKey(
             connectionId = "c1",

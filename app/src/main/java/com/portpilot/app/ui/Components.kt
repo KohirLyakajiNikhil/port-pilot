@@ -39,8 +39,11 @@ fun ConnectionForm(
     onKeepAliveChange: (String) -> Unit,
     onBrowseKey: () -> Unit,
     onStartupCommandChange: (String) -> Unit,
+    savedSshKeys: List<com.portpilot.app.data.SshKeyRecord> = emptyList(),
+    onUseSavedKey: (com.portpilot.app.data.SshKeyRecord?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var savedKeyMenuExpanded by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
 
     Column(modifier = modifier) {
@@ -157,6 +160,58 @@ fun ConnectionForm(
                         Spacer(modifier = Modifier.width(8.dp))
                         OutlinedButton(onClick = onBrowseKey) {
                             Text("Browse")
+                        }
+                    }
+                    if (savedSshKeys.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box {
+                            OutlinedButton(
+                                onClick = { savedKeyMenuExpanded = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_key),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Use saved key")
+                            }
+                            DropdownMenu(
+                                expanded = savedKeyMenuExpanded,
+                                onDismissRequest = { savedKeyMenuExpanded = false }
+                            ) {
+                                savedSshKeys.forEach { key ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = key.name,
+                                                    style = MaterialTheme.typography.bodyMedium
+                                                )
+                                                Text(
+                                                    text = key.fingerprint,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_key),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        },
+                                        onClick = {
+                                            savedKeyMenuExpanded = false
+                                            onUseSavedKey(key)
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
