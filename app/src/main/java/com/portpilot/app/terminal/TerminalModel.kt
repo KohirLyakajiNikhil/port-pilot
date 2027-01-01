@@ -944,7 +944,10 @@ class AnsiParser {
                 when (char) {
                     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
                         if (params.isNotEmpty()) {
-                            val last = params.removeLast()
+                            // MutableList.removeLast() maps to java.util.List's
+                            // Java-21 method under compileSdk 35 and crashes on
+                            // JVM 17 unit tests and older devices — index instead.
+                            val last = params.removeAt(params.lastIndex)
                             params.add(last * 10 + (char.code - '0'.code))
                         } else {
                             params.add(char.code - '0'.code)

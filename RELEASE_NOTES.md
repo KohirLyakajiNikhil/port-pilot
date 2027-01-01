@@ -1,5 +1,34 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.7.0 (build 25) - latest-dev
+
+**Assets:** app-release.apk (signed with the dedicated release key), app-release.aab (Play Store bundle), app-debug.apk
+
+### Added
+
+- **Remote port forwarding (`ssh -R`)** — the server listens on a port and forwards connections back to this device. New tunnel type picker in Settings → Tunnels: **Local**, **Remote**, **SOCKS** — with per-type fields, explanations, and clear errors when the server refuses (e.g. GatewayPorts disabled).
+- **Dynamic SOCKS5 proxy (`ssh -D`)** — the device port becomes a full SOCKS5 CONNECT proxy tunneled through SSH; point browsers and apps at `127.0.0.1:<port>`.
+- **PuTTY `.ppk` import** — picking a `.ppk` file in the connection form now works (sshj loads it directly, passphrases supported).
+- **Import OpenSSH config** — Settings → Data & Storage reads a `~/.ssh/config` file and imports every literal host (HostName/User/Port/IdentityFile), skipping wildcards and duplicates. Credentials are added by editing each imported host.
+- **Quick Connect** — a one-tap `user@host:port` dialog on the Hosts screen that saves the host and connects immediately.
+- **Host search** — the Hosts list has a search bar filtering by name, host, user, group, or tag.
+- **Export private keys** — Settings → SSH Keys → Export saves a generated key as a `.pem` file (with a security warning), so identities survive phone changes.
+
+### Play Store readiness
+
+- **Proper release signing** — release builds are now signed with a dedicated RSA-4096 release keystore injected via CI secrets (the debug keystore is no longer used for release).
+- **Android App Bundle** — CI now also builds and publishes `app-release.aab` for Play upload.
+- **targetSdk 35** — targets Android 15 (current Play requirement).
+- **Cleaner permissions** — removed unused `READ_EXTERNAL_STORAGE` and media-read permissions; only INTERNET, network state, WAKE_LOCK, foreground service, and legacy write (≤ Android 9) remain.
+- **`allowBackup=false`** — secrets stay out of cloud backups.
+- **Troubleshooting log toggle** — the local debug log (Settings → Data & Storage) can now be switched off, and the file is capped at 2 MB.
+
+### Testing
+
+- New unit tests: OpenSSH config parser (aliases, wildcards, defaults, comments) and PuTTY/OpenSSH key-header detection. Full suite: 122 tests, 118 pass; the 4 failures are the pre-existing Android Keystore JVM environment limitations.
+
+---
+
 ## Port Pilot v1.6.0 (build 24) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

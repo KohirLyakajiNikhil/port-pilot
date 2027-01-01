@@ -264,7 +264,9 @@ data class AppSettings(
     val autoReconnect: Boolean = false,
     val hostKeyChecking: String = "Ask on first connect", // "Ask on first connect", "Always accept", "Always reject"
     val defaultTerminalType: String = "xterm-256color",
-    val keepScreenOn: Boolean = false
+    val keepScreenOn: Boolean = false,
+    // Writes a local troubleshooting log (Settings → Data & Storage). Never uploaded.
+    val debugLogging: Boolean = true
 )
 
 // ------------------------------------------------------------------ Docker / Kubernetes

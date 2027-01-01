@@ -496,6 +496,7 @@ object ConnectionRepository {
                 put("hostKeyChecking", settings.hostKeyChecking)
                 put("defaultTerminalType", settings.defaultTerminalType)
                 put("keepScreenOn", settings.keepScreenOn)
+                put("debugLogging", settings.debugLogging)
             }
             requireContext().connectionsDataStore.edit { settingsStore ->
                 settingsStore[SETTINGS_KEY] = json.toString()
@@ -517,7 +518,8 @@ object ConnectionRepository {
                     autoReconnect = json.optBoolean("autoReconnect", false),
                     hostKeyChecking = json.optString("hostKeyChecking", "Ask on first connect"),
                     defaultTerminalType = json.optString("defaultTerminalType", "xterm-256color"),
-                    keepScreenOn = json.optBoolean("keepScreenOn", false)
+                    keepScreenOn = json.optBoolean("keepScreenOn", false),
+                    debugLogging = json.optBoolean("debugLogging", true)
                 )
             } catch (_: Exception) {
                 AppSettings()

@@ -110,6 +110,31 @@ fun SettingsScreen(
         }
     }
 
+    val sshConfigLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("Could not read the selected file")
+            }
+            result.onSuccess { text ->
+                viewModel.importSshConfig(text) { imported, skipped ->
+                    toast(
+                        when {
+                            imported == 0 -> "No new hosts found in the config"
+                            else -> "Imported $imported host(s)" +
+                                if (skipped > 0) " ($skipped skipped)" else ""
+                        }
+                    )
+                }
+            }.onFailure { e ->
+                toast("Import failed: ${e.message ?: "invalid file"}")
+            }
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -400,10 +425,35 @@ fun SettingsScreen(
                 )
                 Divider(modifier = Modifier.padding(vertical = 4.dp))
                 SettingsRow(
+                    icon = painterResource(R.drawable.ic_terminal),
+                    title = "Import OpenSSH config",
+                    subtitle = "Read hosts from a ~/.ssh/config file (credentials added later)",
+                    onClick = {
+                        runCatching {
+                            sshConfigLauncher.launch(arrayOf("*/*"))
+                        }.onFailure {
+                            toast("No file picker available")
+                        }
+                    }
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsRow(
                     icon = painterResource(R.drawable.ic_delete_sweep),
                     title = "Clear all data",
                     subtitle = "Remove all connections, host keys, snippets, and cached data",
                     onClick = { showClearDialog = true }
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_terminal),
+                    title = "Troubleshooting log",
+                    subtitle = if (settings.debugLogging)
+                        "On — writes a local log file for diagnosing problems (never uploaded)"
+                    else "Off",
+                    onClick = {
+                        viewModel.saveSettings(settings.copy(debugLogging = !settings.debugLogging))
+                        toast(if (settings.debugLogging) "Debug log disabled" else "Debug log enabled")
+                    }
                 )
             }
 
@@ -880,9 +930,27 @@ private fun SshKeysSettingsPage(viewModel: AppViewModel) {
     val context = LocalContext.current
     var showGenerateDialog by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<com.portpilot.app.data.SshKeyRecord?>(null) }
+    var exportCandidate by remember { mutableStateOf<com.portpilot.app.data.SshKeyRecord?>(null) }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val key = exportCandidate
+        exportCandidate = null
+        if (uri == null || key == null) return@rememberLauncherForActivityResult
+        val result = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(key.privateKey.toByteArray(Charsets.UTF_8))
+            } ?: error("Could not open the selected file")
+        }
+        toast(
+            if (result.isSuccess) "Private key exported — store it somewhere safe"
+            else "Export failed: ${result.exceptionOrNull()?.message ?: "unknown error"}"
+        )
     }
 
     Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
@@ -996,6 +1064,18 @@ private fun SshKeysSettingsPage(viewModel: AppViewModel) {
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Copy public key", style = MaterialTheme.typography.labelSmall)
                             }
+                            OutlinedButton(
+                                onClick = { exportCandidate = key },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_upload),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Export", style = MaterialTheme.typography.labelSmall)
+                            }
                             Spacer(modifier = Modifier.weight(1f))
                             IconButton(onClick = { deleteCandidate = key }) {
                                 Icon(
@@ -1053,6 +1133,37 @@ private fun SshKeysSettingsPage(viewModel: AppViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { deleteCandidate = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    exportCandidate?.let { key ->
+        AlertDialog(
+            onDismissRequest = { exportCandidate = null },
+            title = { Text("Export private key?") },
+            text = {
+                Text(
+                    "\"${key.name}\" will be saved as an unencrypted .pem file. " +
+                        "Anyone with this file can log in as you on the servers that trust it. " +
+                        "Keep it out of shared folders and delete it after importing."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val name = key.name.replace(Regex("[^A-Za-z0-9_-]+"), "-").trim('-')
+                        runCatching {
+                            exportLauncher.launch("port-pilot-$name.pem")
+                        }.onFailure { toast("No file picker available") }
+                    }
+                ) {
+                    Text("Export")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { exportCandidate = null }) {
                     Text("Cancel")
                 }
             }
@@ -1180,14 +1291,22 @@ private fun TunnelsSettingsPage(
 ) {
     val tunnels by viewModel.tunnels.collectAsState()
     val tunnelError by viewModel.tunnelError.collectAsState()
+    var tunnelType by remember { mutableStateOf(com.portpilot.app.data.Tunnel.TunnelType.LOCAL) }
     var localPort by remember { mutableStateOf("") }
     var remoteHost by remember { mutableStateOf("localhost") }
     var remotePort by remember { mutableStateOf("8080") }
 
-    val canAdd = isConnected &&
-        (localPort.toIntOrNull() ?: 0) in 1..65535 &&
-        remoteHost.isNotBlank() &&
-        (remotePort.toIntOrNull() ?: 0) in 1..65535
+    val canAdd = isConnected && when (tunnelType) {
+        com.portpilot.app.data.Tunnel.TunnelType.LOCAL ->
+            (localPort.toIntOrNull() ?: 0) in 1..65535 &&
+                remoteHost.isNotBlank() &&
+                (remotePort.toIntOrNull() ?: 0) in 1..65535
+        com.portpilot.app.data.Tunnel.TunnelType.REMOTE ->
+            (remotePort.toIntOrNull() ?: 0) in 1..65535 &&
+                (localPort.toIntOrNull() ?: 0) in 1..65535
+        com.portpilot.app.data.Tunnel.TunnelType.DYNAMIC ->
+            (localPort.toIntOrNull() ?: 0) in 1..65535
+    }
 
     Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
         if (!isConnected || connection == null) {
@@ -1200,6 +1319,8 @@ private fun TunnelsSettingsPage(
         } else {
             AddTunnelCard(
                 connectionName = "${connection.username}@${connection.host}:${connection.port}",
+                tunnelType = tunnelType,
+                onTypeChange = { tunnelType = it },
                 localPort = localPort,
                 remoteHost = remoteHost,
                 remotePort = remotePort,
@@ -1210,9 +1331,22 @@ private fun TunnelsSettingsPage(
                 onAdd = {
                     val lp = localPort.toIntOrNull()
                     val rp = remotePort.toIntOrNull()
-                    if (lp != null && rp != null) {
-                        viewModel.addTunnel(lp, remoteHost.trim(), rp)
-                        localPort = ""
+                    when (tunnelType) {
+                        com.portpilot.app.data.Tunnel.TunnelType.LOCAL ->
+                            if (lp != null && rp != null) {
+                                viewModel.addTunnel(lp, remoteHost.trim(), rp)
+                                localPort = ""
+                            }
+                        com.portpilot.app.data.Tunnel.TunnelType.REMOTE ->
+                            if (lp != null && rp != null) {
+                                viewModel.addTunnel(lp, remoteHost.trim(), rp, com.portpilot.app.data.Tunnel.TunnelType.REMOTE)
+                                localPort = ""
+                            }
+                        com.portpilot.app.data.Tunnel.TunnelType.DYNAMIC ->
+                            if (lp != null) {
+                                viewModel.addTunnel(lp, "", 0, com.portpilot.app.data.Tunnel.TunnelType.DYNAMIC)
+                                localPort = ""
+                            }
                     }
                 },
                 error = tunnelError
@@ -1305,9 +1439,12 @@ private fun ModernEmptyState(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddTunnelCard(
     connectionName: String,
+    tunnelType: com.portpilot.app.data.Tunnel.TunnelType,
+    onTypeChange: (com.portpilot.app.data.Tunnel.TunnelType) -> Unit,
     localPort: String,
     remoteHost: String,
     remotePort: String,
@@ -1318,6 +1455,12 @@ private fun AddTunnelCard(
     onAdd: () -> Unit,
     error: String?
 ) {
+    val type = tunnelType
+    fun typeLabel(t: com.portpilot.app.data.Tunnel.TunnelType): String = when (t) {
+        com.portpilot.app.data.Tunnel.TunnelType.LOCAL -> "Local"
+        com.portpilot.app.data.Tunnel.TunnelType.REMOTE -> "Remote"
+        com.portpilot.app.data.Tunnel.TunnelType.DYNAMIC -> "SOCKS"
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1346,36 +1489,109 @@ private fun AddTunnelCard(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(20.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = localPort,
-                    onValueChange = onLocalPortChange,
-                    label = { Text("Local Port") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = remotePort,
-                    onValueChange = onRemotePortChange,
-                    label = { Text("Remote Port") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f)
-                )
+            Spacer(modifier = Modifier.height(16.dp))
+            // Tunnel type selector
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                com.portpilot.app.data.Tunnel.TunnelType.entries.forEachIndexed { index, t ->
+                    SegmentedButton(
+                        selected = type == t,
+                        onClick = { onTypeChange(t) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
+                        label = { Text(typeLabel(t)) }
+                    )
+                }
             }
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
-                value = remoteHost,
-                onValueChange = onRemoteHostChange,
-                label = { Text("Remote Host") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = when (type) {
+                    com.portpilot.app.data.Tunnel.TunnelType.LOCAL ->
+                        "ssh -L: this device opens the port; connections go through the server to the remote host."
+                    com.portpilot.app.data.Tunnel.TunnelType.REMOTE ->
+                        "ssh -R: the server listens on the remote port and forwards connections back to this device's local port."
+                    com.portpilot.app.data.Tunnel.TunnelType.DYNAMIC ->
+                        "ssh -D: this device runs a SOCKS5 proxy on the local port; each app connection is tunneled."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(14.dp))
+            when (type) {
+                com.portpilot.app.data.Tunnel.TunnelType.LOCAL -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = localPort,
+                            onValueChange = onLocalPortChange,
+                            label = { Text("Local Port") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = remotePort,
+                            onValueChange = onRemotePortChange,
+                            label = { Text("Remote Port") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = remoteHost,
+                        onValueChange = onRemoteHostChange,
+                        label = { Text("Remote Host") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                com.portpilot.app.data.Tunnel.TunnelType.REMOTE -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = remotePort,
+                            onValueChange = onRemotePortChange,
+                            label = { Text("Port on server") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = localPort,
+                            onValueChange = onLocalPortChange,
+                            label = { Text("Port on device") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = remoteHost,
+                        onValueChange = onRemoteHostChange,
+                        label = { Text("Bind address on server (optional)") },
+                        placeholder = { Text("leave empty for localhost") },
+                        supportingText = { Text("Non-local addresses need GatewayPorts on the server") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                com.portpilot.app.data.Tunnel.TunnelType.DYNAMIC -> {
+                    OutlinedTextField(
+                        value = localPort,
+                        onValueChange = onLocalPortChange,
+                        label = { Text("SOCKS5 port on device") },
+                        supportingText = { Text("Point apps at 127.0.0.1 on this port") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(20.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1439,25 +1655,67 @@ private fun ModernTunnelRow(
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
-            // Middle: route info
+            // Middle: route info (semantics depend on the tunnel type)
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Local port ${tunnel.localPort}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "→ ${tunnel.remoteHost}:${tunnel.remotePort}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                when (tunnel.type) {
+                    com.portpilot.app.data.Tunnel.TunnelType.LOCAL -> {
+                        Text(
+                            text = "Local port ${tunnel.localPort}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "→ ${tunnel.remoteHost}:${tunnel.remotePort}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    com.portpilot.app.data.Tunnel.TunnelType.REMOTE -> {
+                        Text(
+                            text = "Server port ${tunnel.remotePort}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "→ device port ${tunnel.localPort}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    com.portpilot.app.data.Tunnel.TunnelType.DYNAMIC -> {
+                        Text(
+                            text = "SOCKS5 port ${tunnel.localPort}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "→ dynamic through the server",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
             Spacer(modifier = Modifier.width(8.dp))
             // Right: status chip — fixed size, never wraps
@@ -1512,7 +1770,9 @@ private fun AboutTunnelsCard() {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Local port forwarding creates a secure tunnel from this device to a remote host through the SSH connection. Traffic sent to 127.0.0.1 on the local port reaches the remote host and port via the server.",
+                text = "Local (-L) opens a port on this device and routes it through the server. " +
+                    "Remote (-R) asks the server to listen on a port and forward back to this device. " +
+                    "SOCKS (-D) turns this device's port into a SOCKS5 proxy tunneled through the server.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

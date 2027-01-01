@@ -162,6 +162,15 @@ fun ConnectionForm(
                             Text("Browse")
                         }
                     }
+                    if (!connection.keyFilePath.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Using key file: ${connection.keyFilePath!!.substringAfterLast('/')}" +
+                                (if (connection.keyFilePath!!.endsWith(".ppk")) " (PuTTY key)" else ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     if (savedSshKeys.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Box {

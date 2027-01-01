@@ -35,6 +35,7 @@ fun AppRoot() {
     var selectedScreen by rememberSaveable { mutableStateOf(AppScreen.Connections) }
     var editorOpen by rememberSaveable { mutableStateOf(false) }
     var editingConnection by remember { mutableStateOf<Connection?>(null) }
+    var showQuickConnect by rememberSaveable { mutableStateOf(false) }
 
     val connections by viewModel.connections.collectAsState()
     val selectedConnection by viewModel.selectedConnection.collectAsState()
@@ -129,6 +130,7 @@ fun AppRoot() {
                         editorOpen = true
                     },
                     onDelete = { id -> viewModel.deleteConnection(id) },
+                    onQuickConnect = { showQuickConnect = true },
                     modifier = Modifier.padding(padding)
                 )
 
@@ -183,6 +185,121 @@ fun AppRoot() {
             onDismiss = { viewModel.dismissPendingHostKey() }
         )
     }
+
+    if (showQuickConnect) {
+        QuickConnectDialog(
+            onConnect = { name, host, port, username, password ->
+                showQuickConnect = false
+                val connection = Connection(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = name,
+                    host = host,
+                    port = port,
+                    username = username,
+                    authMethod = Connection.AuthMethod.PASSWORD,
+                    password = password.ifBlank { null }
+                )
+                viewModel.saveConnection(connection)
+                viewModel.connect(connection)
+            },
+            onDismiss = { showQuickConnect = false }
+        )
+    }
+}
+
+/**
+ * One-shot connect without filling the full form: `user@host:port` plus an
+ * optional password. The connection is saved (so it appears in the host list
+ * and keeps working after reconnects) and the shell starts immediately.
+ */
+@Composable
+private fun QuickConnectDialog(
+    onConnect: (name: String, host: String, port: Int, username: String, password: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var target by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+
+    // Parse "user@host:port", "host:port" or "host"
+    val parsed = remember(target) {
+        val trimmed = target.trim()
+        val userPart = trimmed.substringBefore("@", missingDelimiterValue = "")
+        val hostPart = if ("@" in trimmed) trimmed.substringAfter("@") else trimmed
+        val user = userPart.trim()
+        val host = hostPart.substringBefore(":").trim()
+        val port = hostPart.substringAfter(":", missingDelimiterValue = "")
+            .toIntOrNull()?.coerceIn(1, 65535) ?: 22
+        Triple(user, host, port)
+    }
+    val (user, host, port) = parsed
+    val canConnect = host.isNotBlank() && user.isNotBlank()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                painter = painterResource(R.drawable.ic_bolt),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Quick connect") },
+        text = {
+            Column {
+                Text(
+                    text = "Format: user@host:port (port defaults to 22)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = target,
+                    onValueChange = { target = it },
+                    label = { Text("user@host:port") },
+                    placeholder = { Text("root@192.168.1.10:22") },
+                    singleLine = true,
+                    isError = target.isNotBlank() && !canConnect,
+                    supportingText = {
+                        if (target.isNotBlank() && !canConnect) Text("Host and username are required")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password (optional)") },
+                    placeholder = { Text("leave empty to add credentials later") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (canConnect) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "$user@$host:$port — saved to your host list as \"$host\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConnect(host, host, port, user, password)
+                },
+                enabled = canConnect
+            ) {
+                Text("Connect")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable
@@ -390,9 +507,11 @@ fun ConnectionsScreen(
     onDisconnect: (Connection) -> Unit,
     onEdit: (Connection) -> Unit,
     onDelete: (String) -> Unit,
+    onQuickConnect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var deleteTarget by remember { mutableStateOf<Connection?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     if (connections.isEmpty() && isLoading) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -401,10 +520,61 @@ fun ConnectionsScreen(
         return
     }
 
+    // Filter by name, host, username, group and tags — case-insensitive.
+    val visibleConnections = if (searchQuery.isBlank()) {
+        connections
+    } else {
+        val q = searchQuery.trim().lowercase()
+        connections.filter { conn ->
+            listOf(
+                conn.name, conn.host, conn.username, conn.group
+            ).any { it.lowercase().contains(q) } || conn.tags.any { it.lowercase().contains(q) }
+        }
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 8.dp)
     ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search name, host, user, tag…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = onQuickConnect,
+                    modifier = Modifier.height(56.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_bolt),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Quick")
+                }
+            }
+        }
+        if (searchQuery.isNotBlank() && visibleConnections.isEmpty()) {
+            item {
+                Text(
+                    text = "No hosts match \"$searchQuery\"",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(32.dp)
+                )
+            }
+        }
         if (connections.isEmpty()) {
             item {
                 Column(
@@ -435,7 +605,7 @@ fun ConnectionsScreen(
             }
         }
 
-        items(items = connections, key = { it.id }) { connection ->
+        items(items = visibleConnections, key = { it.id }) { connection ->
             val isConnected = connection.isConnected
             Card(
                 modifier = Modifier

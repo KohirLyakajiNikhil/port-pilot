@@ -863,6 +863,12 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             _tunnelError.value = "Local port $localPort is already used by another tunnel"
             return
         }
+        if (type == Tunnel.TunnelType.REMOTE &&
+            _tunnels.value.any { it.remotePort == remotePort && it.isActive && it.type == Tunnel.TunnelType.REMOTE }
+        ) {
+            _tunnelError.value = "Remote port $remotePort is already forwarded"
+            return
+        }
         _tunnelError.value = null
         val tunnel = Tunnel(
             id = UUID.randomUUID().toString(),
@@ -880,7 +886,14 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 _tunnelError.value = null
             } else {
                 _tunnels.value = _tunnels.value.filterNot { it.id == tunnel.id }
-                _tunnelError.value = "Could not open local port $localPort on this device"
+                _tunnelError.value = when (type) {
+                    Tunnel.TunnelType.LOCAL ->
+                        "Could not open local port $localPort on this device"
+                    Tunnel.TunnelType.REMOTE ->
+                        "The server refused remote port $remotePort (in use, or GatewayPorts disabled)"
+                    Tunnel.TunnelType.DYNAMIC ->
+                        "Could not open SOCKS port $localPort on this device"
+                }
             }
         }
     }
@@ -1364,11 +1377,55 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         }
     }
 
+    // ------------------------------------------------------------------ OpenSSH config import
+
+    /**
+     * Imports literal host entries from an OpenSSH `~/.ssh/config` file.
+     * Existing connections (same host + port + username) are skipped. Imported
+     * entries have no credentials — the user adds them by editing the host.
+     */
+    fun importSshConfig(
+        configText: String,
+        onDone: (imported: Int, skipped: Int) -> Unit
+    ) {
+        viewModelScope.launch {
+            val parsed = com.portpilot.app.util.SshConfigParser.parse(configText)
+            val existing = _connections.value
+            var imported = 0
+            var skipped = 0
+            val seen = mutableSetOf<String>()
+            existing.forEach { seen.add("${it.host}|${it.port}|${it.username}") }
+            for (entry in parsed) {
+                val key = "${entry.hostName}|${entry.port}|${entry.user ?: ""}"
+                if (entry.hostName.isBlank() || key in seen) {
+                    skipped++
+                    continue
+                }
+                seen.add(key)
+                ConnectionRepository.saveConnection(
+                    Connection(
+                        id = UUID.randomUUID().toString(),
+                        name = entry.alias,
+                        host = entry.hostName,
+                        port = entry.port,
+                        username = entry.user ?: "root",
+                        authMethod = Connection.AuthMethod.PASSWORD,
+                        group = "Imported"
+                    )
+                )
+                imported++
+            }
+            loadConnections()
+            onDone(imported, skipped)
+        }
+    }
+
     // ------------------------------------------------------------------ Settings
 
     fun loadSettings() {
         viewModelScope.launch {
             _settings.value = ConnectionRepository.loadSettings()
+            com.portpilot.app.util.DebugFileLog.enabled = _settings.value.debugLogging
         }
     }
 
@@ -1376,6 +1433,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         viewModelScope.launch {
             ConnectionRepository.saveSettings(settings)
             _settings.value = settings
+            com.portpilot.app.util.DebugFileLog.enabled = settings.debugLogging
         }
     }
 }

@@ -29,16 +29,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.Channel
+import net.schmizz.sshj.connection.channel.direct.DirectConnection
 import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
 import net.schmizz.sshj.connection.channel.direct.Parameters
 import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.connection.channel.direct.SessionChannel
+import net.schmizz.sshj.connection.channel.forwarded.ConnectListener
+import net.schmizz.sshj.connection.channel.forwarded.RemotePortForwarder
 import net.schmizz.sshj.sftp.OpenMode
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.password.PasswordUtils
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
 import java.io.File
 import java.io.FileWriter
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.util.EnumSet
 import java.io.PrintWriter
 import java.net.InetAddress
@@ -124,11 +131,16 @@ class SshConnectionManager private constructor(private val context: Context) {
     class TunnelHandle(
         private val forwarder: LocalPortForwarder?,
         private val serverSocket: ServerSocket?,
-        val type: Tunnel.TunnelType
+        val type: Tunnel.TunnelType,
+        private val remoteForwarder: RemotePortForwarder? = null,
+        private val remoteForward: RemotePortForwarder.Forward? = null,
+        private val socksServerSocket: ServerSocket? = null
     ) {
         fun close() {
             runCatching { forwarder?.close() }
             runCatching { serverSocket?.close() }
+            runCatching { socksServerSocket?.close() }
+            runCatching { remoteForwarder?.cancel(remoteForward) }
         }
     }
 
@@ -1085,7 +1097,7 @@ class SshConnectionManager private constructor(private val context: Context) {
             callback(false)
             return
         }
-        thread(name = "portpilot-tunnel-${tunnel.localPort}", isDaemon = true) {
+        thread(name = "portpilot-tunnel-${tunnel.type}-$connectionId-${tunnel.localPort}", isDaemon = true) {
             val client = holder.client
             if (client == null) {
                 debugLog("addTunnel: client is null")
@@ -1094,56 +1106,30 @@ class SshConnectionManager private constructor(private val context: Context) {
             }
             var ok = false
             var errorMsg: String? = null
+            var handle: TunnelHandle? = null
             try {
-                debugLog("addTunnel: creating ServerSocket on 127.0.0.1:${tunnel.localPort}")
-                val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
-                debugLog("addTunnel: ServerSocket bound successfully")
-                val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
-                debugLog("addTunnel: calling client.newLocalPortForwarder")
-                val forwarder = client.newLocalPortForwarder(params, serverSocket)
-                debugLog("addTunnel: forwarder created successfully")
-
-                // Start listener in its own daemon thread
-                thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
-                    debugLog("addTunnel: starting forwarder.listen()")
-                    runCatching { forwarder.listen() }
-                        .onFailure { e ->
-                            debugLog("addTunnel: forwarder.listen() FAILED: ${e.javaClass.simpleName}: ${e.message}")
-                            runCatching { serverSocket.close() }
-                        }
+                when (tunnel.type) {
+                    Tunnel.TunnelType.LOCAL -> handle = openLocalForward(holder, client, tunnel) { msg ->
+                        if (errorMsg == null) errorMsg = msg
+                    }
+                    Tunnel.TunnelType.REMOTE -> handle = openRemoteForward(holder, client, tunnel)
+                    Tunnel.TunnelType.DYNAMIC -> handle = openDynamicForward(holder, client, tunnel) { msg ->
+                        if (errorMsg == null) errorMsg = msg
+                    }
                 }
-
-                // Brief pause to let listen() start
-                Thread.sleep(300)
-                debugLog("addTunnel: slept 300ms, verifying port is accepting connections")
-
-                // Verify the port is actually accepting connections
-                val testSocket = Socket()
-                try {
-                    testSocket.connect(InetSocketAddress("127.0.0.1", tunnel.localPort), 500)
-                    debugLog("addTunnel: port ${tunnel.localPort} is accepting connections")
-                    ok = true
-                    holder.activeTunnels[tunnel.id] = TunnelHandle(forwarder, serverSocket, tunnel.type)
-                    debugLog("addTunnel: tunnel registered as active")
-                } catch (e: Exception) {
-                    debugLog("addTunnel: port verify FAILED: ${e.javaClass.simpleName}: ${e.message}")
-                    errorMsg = "Port ${tunnel.localPort} not accepting connections: ${e.message}"
-                    ok = false
-                    runCatching { forwarder.close() }
-                    runCatching { serverSocket.close() }
-                } finally {
-                    runCatching { testSocket.close() }
-                }
+                ok = handle != null
+                handle?.let { holder.activeTunnels[tunnel.id] = it }
+                debugLog("addTunnel: type=${tunnel.type} ok=$ok error=$errorMsg")
             } catch (e: Exception) {
                 debugLog("addTunnel: EXCEPTION: ${e.javaClass.simpleName}: ${e.message}")
-                errorMsg = "${e.javaClass.simpleName}: ${e.message}"
+                errorMsg = errorMsg ?: "${e.javaClass.simpleName}: ${e.message}"
                 ok = false
                 e.stackTrace.take(10).forEach { ste ->
                     debugLog("  at ${ste.className}.${ste.methodName}(${ste.fileName}:${ste.lineNumber})")
                 }
             } catch (e: Throwable) {
                 debugLog("addTunnel: THROWABLE: ${e.javaClass.simpleName}: ${e.message}")
-                errorMsg = "${e.javaClass.simpleName}: ${e.message}"
+                errorMsg = errorMsg ?: "${e.javaClass.simpleName}: ${e.message}"
                 ok = false
                 e.stackTrace.take(10).forEach { ste ->
                     debugLog("  at ${ste.className}.${ste.methodName}(${ste.fileName}:${ste.lineNumber})")
@@ -1152,6 +1138,226 @@ class SshConnectionManager private constructor(private val context: Context) {
 
             // Always post result back to Main thread
             Handler(Looper.getMainLooper()).post { callback(ok) }
+        }
+    }
+
+    /** LOCAL: device listens on [Tunnel.localPort]; traffic goes to remoteHost:remotePort via the server. */
+    private fun openLocalForward(
+        holder: SessionHolder,
+        client: SSHClient,
+        tunnel: Tunnel,
+        onError: (String) -> Unit
+    ): TunnelHandle? {
+        debugLog("addTunnel: creating ServerSocket on 127.0.0.1:${tunnel.localPort}")
+        val serverSocket = ServerSocket(tunnel.localPort, 0, InetAddress.getByName("127.0.0.1"))
+        debugLog("addTunnel: ServerSocket bound successfully")
+        val params = Parameters("127.0.0.1", tunnel.localPort, tunnel.remoteHost, tunnel.remotePort)
+        val forwarder = client.newLocalPortForwarder(params, serverSocket)
+        debugLog("addTunnel: forwarder created successfully")
+
+        thread(name = "portpilot-tunnel-listen-${tunnel.localPort}", isDaemon = true) {
+            debugLog("addTunnel: starting forwarder.listen()")
+            runCatching { forwarder.listen() }
+                .onFailure { e ->
+                    debugLog("addTunnel: forwarder.listen() FAILED: ${e.javaClass.simpleName}: ${e.message}")
+                    runCatching { serverSocket.close() }
+                }
+        }
+
+        if (!verifyLocalPort(tunnel.localPort)) {
+            val msg = "Port ${tunnel.localPort} not accepting connections"
+            debugLog("addTunnel: $msg")
+            onError(msg)
+            runCatching { forwarder.close() }
+            runCatching { serverSocket.close() }
+            return null
+        }
+        debugLog("addTunnel: port ${tunnel.localPort} is accepting connections")
+        return TunnelHandle(forwarder, serverSocket, tunnel.type)
+    }
+
+    /**
+     * REMOTE (ssh -R): asks the server to listen on [Tunnel.remotePort] and forward
+     * incoming connections back to [Tunnel.localPort] on this device. `remoteHost`
+     * overrides the bind address on the server when non-local (requires GatewayPorts).
+     */
+    private fun openRemoteForward(
+        holder: SessionHolder,
+        client: SSHClient,
+        tunnel: Tunnel
+    ): TunnelHandle? {
+        val forward = if (tunnel.remoteHost.isBlank() ||
+            tunnel.remoteHost.equals("localhost", true) ||
+            tunnel.remoteHost == "127.0.0.1"
+        ) {
+            RemotePortForwarder.Forward(tunnel.remotePort)
+        } else {
+            RemotePortForwarder.Forward(tunnel.remoteHost, tunnel.remotePort)
+        }
+        val remotePort = tunnel.remotePort
+        val localPort = tunnel.localPort
+        val listener = ConnectListener { channel ->
+            debugLog("remoteForward: server connected on remote port $remotePort, forwarding to 127.0.0.1:$localPort")
+            thread(name = "portpilot-remote-pump-$remotePort", isDaemon = true) {
+                runCatching {
+                    Socket(InetAddress.getByName("127.0.0.1"), localPort).use { socket ->
+                        pumpBidirectional(channel, socket)
+                    }
+                }.onFailure { e ->
+                    debugLog("remoteForward: pump failed: ${e.javaClass.simpleName}: ${e.message}")
+                    runCatching { channel.close() }
+                }
+            }
+        }
+        // bind() sends the tcpip-forward request; a refused/duplicate port throws.
+        val granted = client.remotePortForwarder.bind(forward, listener)
+        debugLog("remoteForward: server granted ${granted.address}:${granted.port} -> 127.0.0.1:$localPort")
+        return TunnelHandle(null, null, tunnel.type, client.remotePortForwarder, granted)
+    }
+
+    /**
+     * DYNAMIC (ssh -D): device listens on [Tunnel.localPort] as a SOCKS5 proxy; each
+     * CONNECT is opened as a direct-tcpip channel through the server.
+     */
+    private fun openDynamicForward(
+        holder: SessionHolder,
+        client: SSHClient,
+        tunnel: Tunnel,
+        onError: (String) -> Unit
+    ): TunnelHandle? {
+        val serverSocket = ServerSocket(tunnel.localPort, 50, InetAddress.getByName("127.0.0.1"))
+        debugLog("dynamicForward: SOCKS5 server bound on 127.0.0.1:${tunnel.localPort}")
+        thread(name = "portpilot-socks-${tunnel.localPort}", isDaemon = true) {
+            while (!serverSocket.isClosed) {
+                val accepted: Socket? = try {
+                    serverSocket.accept()
+                } catch (e: Exception) {
+                    if (e !is InterruptedIOException) {
+                        debugLog("dynamicForward: accept failed: ${e.javaClass.simpleName}: ${e.message}")
+                    }
+                    null
+                }
+                if (accepted == null) break
+                thread(name = "portpilot-socks-conn", isDaemon = true) {
+                    handleSocksClient(accepted, client)
+                }
+            }
+        }
+        if (!verifyLocalPort(tunnel.localPort)) {
+            val msg = "Port ${tunnel.localPort} not accepting connections"
+            debugLog("addTunnel: $msg")
+            onError(msg)
+            runCatching { serverSocket.close() }
+            return null
+        }
+        return TunnelHandle(null, null, tunnel.type, socksServerSocket = serverSocket)
+    }
+
+    private fun verifyLocalPort(localPort: Int): Boolean {
+        // Brief pause to let the listener start before probing.
+        Thread.sleep(300)
+        val testSocket = Socket()
+        return try {
+            testSocket.connect(InetSocketAddress("127.0.0.1", localPort), 500)
+            true
+        } catch (e: Exception) {
+            debugLog("addTunnel: port verify FAILED: ${e.javaClass.simpleName}: ${e.message}")
+            false
+        } finally {
+            runCatching { testSocket.close() }
+        }
+    }
+
+    /**
+     * Minimal SOCKS5 proxy (CONNECT, no auth) over an SSH direct-tcpip channel —
+     * the client side of `ssh -D`. Enough for browsers and SOCKS-aware apps.
+     */
+    private fun handleSocksClient(sock: Socket, client: SSHClient) {
+        runCatching {
+            sock.use { socket ->
+                socket.soTimeout = 15000
+                val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+                val out = BufferedOutputStream(socket.getOutputStream())
+
+                // --- greeting ---
+                if (input.readUnsignedByte() != 5) return
+                val nMethods = input.readUnsignedByte()
+                if (nMethods > 0) {
+                    val methods = ByteArray(nMethods)
+                    input.readFully(methods)
+                }
+                out.write(byteArrayOf(5, 0)) // no-authentication-required
+                out.flush()
+
+                // --- request ---
+                if (input.readUnsignedByte() != 5) return
+                val command = input.readUnsignedByte()
+                input.readUnsignedByte() // reserved
+                val atyp = input.readUnsignedByte()
+                if (command != 1) {
+                    socksReply(out, 7) // command not supported
+                    return
+                }
+                val host = when (atyp) {
+                    1 -> {
+                        val b = ByteArray(4)
+                        input.readFully(b)
+                        b.joinToString(".") { (it.toInt() and 0xFF).toString() }
+                    }
+                    3 -> {
+                        val len = input.readUnsignedByte()
+                        val b = ByteArray(len)
+                        input.readFully(b)
+                        String(b, StandardCharsets.UTF_8)
+                    }
+                    4 -> {
+                        val b = ByteArray(16)
+                        input.readFully(b)
+                        InetAddress.getByAddress(b).hostAddress ?: return
+                    }
+                    else -> {
+                        socksReply(out, 8) // address type not supported
+                        return
+                    }
+                }
+                val port = input.readUnsignedShort()
+
+                debugLog("dynamicForward: SOCKS5 CONNECT $host:$port")
+                val channel = DirectConnection(client.connection, host, port)
+                channel.open()
+                socksReply(out, 0) // succeeded
+                pumpBidirectional(channel, socket)
+            }
+        }.onFailure { e ->
+            debugLog("dynamicForward: SOCKS session failed: ${e.javaClass.simpleName}: ${e.message}")
+            runCatching { sock.close() }
+        }
+    }
+
+    private fun socksReply(out: java.io.OutputStream, code: Int) {
+        // VER REP RSV ATYP BND.ADDR(4) BND.PORT(2)
+        out.write(byteArrayOf(5, code.toByte(), 0, 1, 0, 0, 0, 0, 0, 0))
+        out.flush()
+    }
+
+    /** Copies [channel] <-> [socket] until either side closes, then closes both. */
+    private fun pumpBidirectional(channel: Channel, socket: Socket) {
+        val channelToSocket = thread(name = "portpilot-pump-out", isDaemon = true) {
+            copyStream(channel.getInputStream(), socket.getOutputStream())
+            runCatching { socket.close() }
+        }
+        copyStream(socket.getInputStream(), channel.getOutputStream())
+        runCatching { channel.close() }
+        runCatching { socket.close() }
+        runCatching { channelToSocket.join(2000) }
+    }
+
+    private fun copyStream(from: InputStream, to: java.io.OutputStream) {
+        val buffer = ByteArray(8192)
+        while (true) {
+            val n = runCatching { from.read(buffer) }.getOrElse { return }
+            if (n < 0) return
+            if (runCatching { to.write(buffer, 0, n); to.flush() }.isFailure) return
         }
     }
 

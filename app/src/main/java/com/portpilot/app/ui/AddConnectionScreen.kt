@@ -41,6 +41,8 @@ fun AddConnectionScreen(
     var password by remember(initialId) { mutableStateOf("") }
     var privateKey by remember(initialId) { mutableStateOf("") }
     var keyPassphrase by remember(initialId) { mutableStateOf("") }
+    // Set when the user picked a key FILE (including PuTTY .ppk) instead of pasting.
+    var pickedKeyFilePath by remember(initialId) { mutableStateOf<String?>(null) }
     var connectTimeout by remember(initialId, settings.connectTimeoutSeconds) {
         mutableStateOf((initialConnection?.connectTimeoutSeconds ?: settings.connectTimeoutSeconds).toString())
     }
@@ -64,7 +66,29 @@ fun AddConnectionScreen(
                 context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
             }.getOrNull()
             if (!text.isNullOrBlank()) {
-                privateKey = text
+                if (com.portpilot.app.util.SshInterop.isPuttyPrivateKey(text)) {
+                    // PuTTY keys are loaded via file path: sshj picks its
+                    // PuTTYKeyFile automatically from the header. Copy into the
+                    // app cache (some providers block direct re-reads).
+                    val keyFile = runCatching {
+                        val dir = java.io.File(context.cacheDir, "sshkeys").apply { mkdirs() }
+                        val file = java.io.File(dir, "putty-${System.currentTimeMillis()}.ppk")
+                        file.writeText(text)
+                        file
+                    }.getOrNull()
+                    if (keyFile != null) {
+                        privateKey = ""
+                        pickedKeyFilePath = keyFile.absolutePath
+                        android.widget.Toast.makeText(
+                            context,
+                            "PuTTY key loaded (passphrase supported)",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } else {
+                    privateKey = text
+                    pickedKeyFilePath = null
+                }
             }
         }
     }
@@ -87,15 +111,14 @@ fun AddConnectionScreen(
     val keyReplaced = privateKey.isNotBlank()
     val resolvedKey = when {
         keyReplaced -> privateKey
+        pickedKeyFilePath != null -> null // key comes from the picked file
         isEditing && keyAvailable -> original?.privateKey
         else -> null
     }
-    val resolvedKeyFilePath = if (
-        !keyReplaced && isEditing && keyAvailable && original?.privateKey.isNullOrEmpty()
-    ) {
-        original?.keyFilePath
-    } else {
-        null
+    val resolvedKeyFilePath = when {
+        pickedKeyFilePath != null -> pickedKeyFilePath
+        !keyReplaced && isEditing && keyAvailable && original?.privateKey.isNullOrEmpty() -> original?.keyFilePath
+        else -> null
     }
     val resolvedPassphrase = when {
         authMethod != Connection.AuthMethod.SSH_KEY -> null
@@ -186,7 +209,10 @@ fun AddConnectionScreen(
             onPortChange = { port = it.filter(Char::isDigit).take(5) },
             onUsernameChange = { username = it },
             onPasswordChange = { password = it },
-            onPrivateKeyChange = { privateKey = it },
+            onPrivateKeyChange = {
+                privateKey = it
+                if (it.isNotBlank()) pickedKeyFilePath = null
+            },
             onKeyPassphraseChange = { keyPassphrase = it },
             onAuthMethodChange = { authMethod = it },
             onConnectTimeoutChange = { connectTimeout = it.filter(Char::isDigit).take(3) },
@@ -198,6 +224,7 @@ fun AddConnectionScreen(
                 if (key != null) {
                     if (key.privateKey.isNotBlank()) privateKey = key.privateKey
                     if (key.passphrase.isNotBlank()) keyPassphrase = key.passphrase
+                    pickedKeyFilePath = null
                     android.widget.Toast.makeText(
                         context,
                         "Loaded saved key \"${key.name}\"",

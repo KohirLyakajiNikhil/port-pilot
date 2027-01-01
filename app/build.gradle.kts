@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "com.portpilot.app"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.portpilot.app"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 24
-        versionName = "1.6.0"
+        targetSdk = 35
+        versionCode = 25
+        versionName = "1.7.0"
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -23,6 +23,19 @@ android {
             keyAlias = "portpilot"
             keyPassword = "android"
         }
+        // Release signing uses environment variables (set in CI from GitHub
+        // secrets). When they are absent — e.g. a local developer build — we
+        // fall back to the debug key so `assembleRelease` still produces a
+        // testable artifact.
+        create("release") {
+            val ks = System.getenv("RELEASE_STORE_FILE")
+            if (ks != null) {
+                storeFile = file(ks)
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -32,7 +45,11 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (System.getenv("RELEASE_STORE_FILE") != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

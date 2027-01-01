@@ -36,25 +36,46 @@ jobs:
           tr -d '\r' < gradlew > gradlew.tmp && mv gradlew.tmp gradlew
           chmod +x gradlew
 
+      - name: Decode release keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$RELEASE_KEYSTORE_BASE64" || { echo "::error::RELEASE_KEYSTORE_BASE64 secret missing"; exit 1; }
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-keystore.jks"
+          echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
+
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Build Release APK
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: Build Release APK + AAB (Play signing)
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+        run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
 
-      - name: Verify APKs
+      - name: Verify APKs and AAB
         id: verify
         run: |
           DEBUG_APK=app/build/outputs/apk/debug/app-debug.apk
           RELEASE_APK=app/build/outputs/apk/release/app-release.apk
+          RELEASE_AAB=app/build/outputs/bundle/release/app-release.aab
           test -f "$DEBUG_APK" || { echo "::error::Debug APK was not produced"; exit 1; }
           test -f "$RELEASE_APK" || { echo "::error::Release APK was not produced"; exit 1; }
+          test -f "$RELEASE_AAB" || { echo "::error::Release AAB was not produced"; exit 1; }
+          # Confirm the release APK is signed with the dedicated release key.
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs "$RELEASE_APK" | grep -q "portpilot-release" \
+            || { echo "::error::Release APK is not signed with the release key"; exit 1; }
           DEBUG_HASH=$(sha256sum "$DEBUG_APK" | cut -d' ' -f1)
           RELEASE_HASH=$(sha256sum "$RELEASE_APK" | cut -d' ' -f1)
+          AAB_HASH=$(sha256sum "$RELEASE_AAB" | cut -d' ' -f1)
           echo "debug_sha256=$DEBUG_HASH" >> "$GITHUB_OUTPUT"
           echo "release_sha256=$RELEASE_HASH" >> "$GITHUB_OUTPUT"
+          echo "aab_sha256=$AAB_HASH" >> "$GITHUB_OUTPUT"
           echo "Debug APK:   $DEBUG_APK  ($(du -h "$DEBUG_APK" | cut -f1))"
           echo "Release APK: $RELEASE_APK  ($(du -h "$RELEASE_APK" | cut -f1))"
+          echo "Release AAB: $RELEASE_AAB  ($(du -h "$RELEASE_AAB" | cut -f1))"
 
       - name: Generate release notes
         id: releasenotes
@@ -93,14 +114,16 @@ jobs:
             fi
             echo ""
             echo "### Downloads"
+            echo "- **\`app-release.apk\`** — Release build (signed release key — install this)"
+            echo "- **\`app-release.aab\`** — Play Store bundle"
             echo "- **\`app-debug.apk\`** — Debug build"
-            echo "- **\`app-release.apk\`** — Release build (signed with debug keystore)"
             echo ""
             echo "### Build info"
             echo "- versionCode: ${{ steps.appver.outputs.code }}"
             echo "- versionName: ${{ steps.appver.outputs.name }}"
             echo "- debug_sha256: \${{ steps.verify.outputs.debug_sha256 }}"
             echo "- release_sha256: \${{ steps.verify.outputs.release_sha256 }}"
+            echo "- aab_sha256: \${{ steps.verify.outputs.aab_sha256 }}"
           } > release-notes.md
 
           cat release-notes.md
@@ -123,6 +146,7 @@ jobs:
           files: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
           overwrite_files: true
           make_latest: false
 
@@ -141,5 +165,6 @@ jobs:
           files: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
           overwrite_files: true
           make_latest: true
