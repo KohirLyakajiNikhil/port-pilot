@@ -1,5 +1,13 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.1 (build 29) - latest-dev
+
+### Fixed
+
+- **Cloud backup re-enabled** — reinstalls now restore your hosts, settings, snippets and history automatically from your Google device backup. Secrets (passwords, private keys) stay encrypted with the phone's Android Keystore, which is wiped on uninstall — so after a restore you re-enter passwords and re-add keys, but the host list itself comes back. (This offsets the data loss caused by the one-time debug→release signing migration; use the in-app encrypted Backup for full-fidelity restore.)
+
+---
+
 ## Port Pilot v1.9.0 (build 28) - latest-dev
 
 **Assets:** app-release.apk (signed with the dedicated release key), app-release.aab (Play Store bundle), app-debug.apk
