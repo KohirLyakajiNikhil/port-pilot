@@ -29,6 +29,7 @@ import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.SftpFile
 import com.portpilot.app.data.TransferItem
+import com.portpilot.app.util.DebugFileLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -150,20 +151,28 @@ private fun SftpConnectedContent(
         val cacheFile = File(context.cacheDir, "${System.nanoTime()}_${cacheFileNameFor(name)}")
         val destination = joinRemotePath(state.path.ifBlank { "/" }, name)
         scope.launch {
+            DebugFileLog.log("SFTP picker: copying uri=$uri name=$name to cache=${cacheFile.name}")
+            var copyFailure: Throwable? = null
             val copied = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         cacheFile.outputStream().use { output -> input.copyTo(output) }
                     } ?: error("Could not open picked file")
                     true
-                }.getOrDefault(false)
+                }.onFailure { copyFailure = it }.getOrDefault(false)
             }
             if (!copied) {
+                DebugFileLog.log(
+                    "SFTP picker: copy FAILED name=$name error=" +
+                        "${copyFailure?.javaClass?.simpleName}: ${copyFailure?.message}"
+                )
                 cacheFile.delete()
                 uploadNext(uris, index + 1, okCount, failCount + 1)
                 return@launch
             }
+            DebugFileLog.log("SFTP picker: uploading ${cacheFile.length()} bytes to $destination")
             viewModel.uploadFile(cacheFile.absolutePath, destination) { ok ->
+                DebugFileLog.log("SFTP picker: upload result ok=$ok destination=$destination")
                 cacheFile.delete()
                 uploadNext(
                     uris,

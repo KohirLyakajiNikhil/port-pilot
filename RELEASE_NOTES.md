@@ -1,5 +1,16 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.5.1 (build 22) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Fixed
+
+- **SFTP upload reported "Upload failed" even when the transfer could have succeeded** — uploads no longer use sshj's `put()` path, which probes the destination and sends a trailing SFTP `SETSTAT` (chmod/utimes) that many servers reject. Files are now streamed directly with `WRITE|CREAT|TRUNC`, without attribute preservation, and the remote size is verified afterwards.
+- **SFTP diagnostics** — upload, download, list, mkdir, rename, delete, and document-picker copies now write detailed success/failure lines (with the server error chain) to `/storage/emulated/0/Documents/portpilot-debug.log`, so any remaining server-side rejection is visible.
+
+---
+
 ## Port Pilot v1.5.0 (build 21) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

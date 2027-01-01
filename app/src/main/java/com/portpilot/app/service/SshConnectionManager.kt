@@ -33,11 +33,13 @@ import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
 import net.schmizz.sshj.connection.channel.direct.Parameters
 import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.connection.channel.direct.SessionChannel
+import net.schmizz.sshj.sftp.OpenMode
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.File
 import java.io.FileWriter
 import java.io.InputStream
+import java.util.EnumSet
 import java.io.PrintWriter
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -856,6 +858,9 @@ class SshConnectionManager private constructor(private val context: Context) {
                     runCatching { sftp.close() }
                 }
             }
+            result.exceptionOrNull()?.let { error ->
+                debugLog("SFTP list FAILED: path=$path error=${describeError(error)}")
+            }
             withContext(Dispatchers.Main) { callback(result) }
         }
     }
@@ -876,6 +881,8 @@ class SshConnectionManager private constructor(private val context: Context) {
                 } finally {
                     runCatching { sftp.close() }
                 }
+            }.onFailure { error ->
+                debugLog("SFTP mkdir FAILED: path=$path error=${describeError(error)}")
             }.getOrDefault(false)
             withContext(Dispatchers.Main) { callback(ok) }
         }
@@ -884,22 +891,73 @@ class SshConnectionManager private constructor(private val context: Context) {
     fun upload(connectionId: String, localPath: String, remotePath: String, callback: (Boolean) -> Unit) {
         val holder = holders[connectionId]
         if (holder == null) {
+            debugLog("SFTP upload: not connected, remote=$remotePath")
             callback(false)
             return
         }
         scope.launch {
-            val ok = runCatching {
-                val client = holder.client ?: return@runCatching false
+            val localFile = File(localPath)
+            debugLog(
+                "SFTP upload start: local=${localFile.name} exists=${localFile.isFile} " +
+                    "size=${localFile.length()} remote=$remotePath"
+            )
+            val result = runCatching {
+                val client = holder.client ?: throw IllegalStateException("Not connected")
+                if (!localFile.isFile) throw IllegalStateException("Picked file is missing")
                 val sftp = client.newSFTPClient()
                 try {
-                    sftp.put(localPath, remotePath)
-                    true
+                    // Stream directly instead of sshj's put(): put() probes the
+                    // destination with stat and then sends SETSTAT (chmod/utimes)
+                    // because preserveAttributes defaults to true. Many servers
+                    // reject that trailing SETSTAT (or the stat probe), so a fully
+                    // written file was reported as failed. Opening the destination
+                    // directly with WRITE|CREAT|TRUNC works on all SFTP servers.
+                    var written = 0L
+                    val remote = sftp.open(
+                        remotePath,
+                        EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)
+                    )
+                    try {
+                        val chunkSize = runCatching {
+                            sftp.sftpEngine.subsystem.remoteMaxPacketSize - remote.outgoingPacketOverhead
+                        }.getOrDefault(32 * 1024).coerceIn(4096, 32 * 1024)
+                        val buffer = ByteArray(chunkSize)
+                        localFile.inputStream().use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read > 0) {
+                                    remote.write(written, buffer, 0, read)
+                                    written += read
+                                }
+                            }
+                        }
+                    } finally {
+                        runCatching { remote.close() }
+                    }
+                    val remoteSize = runCatching { sftp.stat(remotePath).size }.getOrNull()
+                    debugLog("SFTP upload done: remote=$remotePath written=$written remoteSize=$remoteSize")
                 } finally {
                     runCatching { sftp.close() }
                 }
-            }.getOrDefault(false)
-            withContext(Dispatchers.Main) { callback(ok) }
+            }
+            result.exceptionOrNull()?.let { error ->
+                debugLog("SFTP upload FAILED: remote=$remotePath error=${describeError(error)}")
+            }
+            withContext(Dispatchers.Main) { callback(result.isSuccess) }
         }
+    }
+
+    private fun describeError(error: Throwable): String {
+        val parts = mutableListOf<String>()
+        var current: Throwable? = error
+        var depth = 0
+        while (current != null && depth < 4) {
+            parts += "${current.javaClass.simpleName}: ${current.message}"
+            current = current.cause
+            depth++
+        }
+        return parts.joinToString(" <- ")
     }
 
     fun download(connectionId: String, remotePath: String, localPath: String, callback: (Boolean) -> Unit) {
@@ -913,11 +971,14 @@ class SshConnectionManager private constructor(private val context: Context) {
                 val client = holder.client ?: return@runCatching false
                 val sftp = client.newSFTPClient()
                 try {
+                    sftp.fileTransfer.setPreserveAttributes(false)
                     sftp.get(remotePath, localPath)
                     true
                 } finally {
                     runCatching { sftp.close() }
                 }
+            }.onFailure { error ->
+                debugLog("SFTP download FAILED: remote=$remotePath error=${describeError(error)}")
             }.getOrDefault(false)
             withContext(Dispatchers.Main) { callback(ok) }
         }
@@ -939,6 +1000,8 @@ class SshConnectionManager private constructor(private val context: Context) {
                 } finally {
                     runCatching { sftp.close() }
                 }
+            }.onFailure { error ->
+                debugLog("SFTP rename FAILED: $oldPath -> $newPath error=${describeError(error)}")
             }.getOrDefault(false)
             withContext(Dispatchers.Main) { callback(ok) }
         }
@@ -960,6 +1023,8 @@ class SshConnectionManager private constructor(private val context: Context) {
                 } finally {
                     runCatching { sftp.close() }
                 }
+            }.onFailure { error ->
+                debugLog("SFTP delete FAILED: path=$path error=${describeError(error)}")
             }.getOrDefault(false)
             withContext(Dispatchers.Main) { callback(ok) }
         }
