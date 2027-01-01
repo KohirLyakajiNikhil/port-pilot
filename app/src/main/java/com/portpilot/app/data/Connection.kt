@@ -39,7 +39,9 @@ data class Connection(
     val reconnectDelaySeconds: Int = 10,
     // Advanced
     val compression: Boolean = false,
-    val compressionLevel: Int = 6
+    val compressionLevel: Int = 6,
+    // Optional command sent automatically after the interactive shell starts
+    val startupCommand: String? = null
 ) {
     enum class AuthMethod { PASSWORD, SSH_KEY }
 }
@@ -260,7 +262,8 @@ data class AppSettings(
     val keepAliveSeconds: Int = 30,
     val autoReconnect: Boolean = false,
     val hostKeyChecking: String = "Ask on first connect", // "Ask on first connect", "Always accept", "Always reject"
-    val defaultTerminalType: String = "xterm-256color"
+    val defaultTerminalType: String = "xterm-256color",
+    val keepScreenOn: Boolean = false
 )
 
 // ------------------------------------------------------------------ Docker / Kubernetes

@@ -1,5 +1,24 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.5.0 (build 21) - latest-dev
+
+**Assets:** app-debug.apk, app-release.apk
+
+### Added
+
+- **Multiple terminal tabs (concurrent SSH sessions)** — each host gets its own live terminal session with an independent screen buffer and scrollback. The scrollable tab strip shows every open session with a connection dot and close button; switching tabs keeps background shells running.
+- **SFTP upload** — a new upload button in the SFTP toolbar opens Android's document picker, supports multiple files, uploads them to the current remote directory through the existing SFTP client, refreshes the listing, and reports per-batch success/failure.
+- **Known Hosts manager** — Settings → SSH → Known Hosts lists every trusted `host:port`, key type, and SHA-256 fingerprint, with per-host removal and a confirmed "remove all" action.
+- **Startup command per connection** — set an optional command in the connection's Advanced options (for example `cd /var/www && tmux attach`); it is sent automatically once the interactive shell starts.
+- **Keep screen on in terminal** — new Appearance setting prevents the display from sleeping while the terminal is open.
+
+### Testing
+
+- All terminal tests pass, plus new unit tests for multi-session isolation, SFTP upload path handling, startup command persistence, and keep-screen-on settings (89 total tests, 85 pass; 4 pre-existing Android Keystore JVM tests are environment-only).
+- `assembleDebug`, `assembleRelease`, and `lintDebug` all succeed.
+
+---
+
 ## Port Pilot v1.4.6 (build 20) - latest-dev
 
 **Assets:** app-debug.apk, app-release.apk

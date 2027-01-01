@@ -47,6 +47,12 @@ object HostKeyRepository {
         mutex.withLock { readAll()[storageKey(host, port)] }
     }
 
+    suspend fun listAll(): List<HostKeyRecord> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            readAll().values.sortedWith(compareBy<HostKeyRecord> { it.host.lowercase() }.thenBy { it.port })
+        }
+    }
+
     suspend fun save(record: HostKeyRecord) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val all = readAll().toMutableMap()

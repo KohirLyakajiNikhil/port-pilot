@@ -63,6 +63,30 @@ class ConnectionTest {
         assertFalse(conn.compression)
         assertEquals(6, conn.compressionLevel)
         assertFalse(conn.isConnected)
+        assertNull(conn.startupCommand)
+    }
+
+    @Test
+    fun `connection startup command is preserved and copied`() {
+        val original = Connection(
+            id = "c2",
+            name = "Server",
+            host = "example.com",
+            port = 22,
+            username = "root",
+            authMethod = Connection.AuthMethod.PASSWORD,
+            startupCommand = "cd /var/www && tmux attach"
+        )
+        assertEquals("cd /var/www && tmux attach", original.startupCommand)
+        assertEquals("cd /var/www && tmux attach", original.copy(name = "Renamed").startupCommand)
+        assertNull(original.copy(startupCommand = null).startupCommand)
+    }
+
+    @Test
+    fun `settings keep screen on defaults off and copies`() {
+        val settings = AppSettings()
+        assertFalse(settings.keepScreenOn)
+        assertTrue(settings.copy(keepScreenOn = true).keepScreenOn)
     }
 
     @Test

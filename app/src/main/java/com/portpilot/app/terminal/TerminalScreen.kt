@@ -1,5 +1,9 @@
 package com.portpilot.app.terminal
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,6 +36,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
@@ -53,6 +58,7 @@ import com.portpilot.app.data.Connection
 import com.portpilot.app.util.DebugFileLog
 import com.portpilot.app.util.PortPilotLog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 
 const val TERMINAL_ROWS = 24
@@ -86,11 +92,21 @@ fun TerminalScreen(
     viewModel: AppViewModel,
     modifier: Modifier = Modifier
 ) {
-    val model = viewModel.terminalModel
-    val shellStarted by viewModel.terminalShellStarted.collectAsState()
+    val sessions by viewModel.terminalSessionsState.collectAsState()
+    val activeSession by viewModel.activeTerminalSession.collectAsState()
+    val allConnections by viewModel.connections.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+
+    val fallbackModel = remember { TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS) }
+    val noSessionStarted = remember { MutableStateFlow(false) }
+    val session = activeSession ?: sessions.firstOrNull()
+    val model = session?.model ?: fallbackModel
+    val shellStarted by (session?.started ?: noSessionStarted).collectAsState()
+    val sessionConnection = session?.connectionId?.let { id -> allConnections.firstOrNull { it.id == id } }
+    val currentConnection = sessionConnection ?: connection
+    val sessionConnected = session != null && viewModel.isConnected(session.connectionId)
 
     fun fontSizeFor(setting: String): Float = when (setting) {
         "Small" -> 12f
@@ -108,9 +124,31 @@ fun TerminalScreen(
         fontSize = fontSizeFor(settings.terminalFontSize)
     }
 
+    LaunchedEffect(session?.connectionId) {
+        gridLabel = "${model.cols}×${model.rows}"
+    }
+
+    // Keep the screen awake while the terminal is visible when the user
+    // enabled the setting. The flag is removed as soon as we leave.
+    val localView = LocalView.current
+    DisposableEffect(settings.keepScreenOn, localView) {
+        val window = localView.context.findActivity()?.window
+        if (settings.keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (settings.keepScreenOn) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
     // The shell is owned by the ViewModel, so returning to the Terminal tab
     // re-attaches to the existing session instead of restarting it and losing
-    // output produced while the tab was in the background.
+    // output produced while the tab was in the background. A connection opened
+    // from Hosts becomes the active terminal tab; other tabs stay alive.
     LaunchedEffect(connection?.id, isConnected) {
         if (isConnected && connection != null) {
             viewModel.ensureTerminalShell(connection.id)
@@ -138,7 +176,7 @@ fun TerminalScreen(
 
     // Focus the direct-input field as soon as the shell is live so the
     // keyboard opens and every keystroke goes straight to the terminal.
-    LaunchedEffect(shellStarted) {
+    LaunchedEffect(shellStarted, session?.connectionId) {
         if (shellStarted) {
             delay(250)
             showTerminalKeyboard()
@@ -146,7 +184,8 @@ fun TerminalScreen(
     }
 
     fun sendInput(text: String) {
-        if (!isConnected || connection == null) return
+        val targetId = session?.connectionId ?: return
+        if (!sessionConnected) return
         PortPilotLog.d("TerminalUI", "TX: ${text.replace("\n", "\\n").take(120)}")
         val printable = text
             .replace("\u001B", "<ESC>")
@@ -155,7 +194,7 @@ fun TerminalScreen(
             .take(80)
         DebugFileLog.log("TX appCursor=${model.applicationCursor} data=$printable")
         // A PTY expects CR for Enter; convert LF from text input/paste.
-        viewModel.sendShellInput(connection.id, text.replace("\n", "\r"))
+        viewModel.sendShellInput(targetId, text.replace("\n", "\r"))
     }
 
     /**
@@ -169,7 +208,7 @@ fun TerminalScreen(
         if (model.applicationCursor) "\u001BO$final" else "\u001B[$final"
 
     fun sendKey(key: Key) {
-        if (!isConnected || connection == null) return
+        if (session == null || !sessionConnected) return
         when (key) {
             Key.Enter -> sendInput("\r")
             Key.Tab -> sendInput("\t")
@@ -189,12 +228,72 @@ fun TerminalScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
+        // Scrollable tab strip with every live terminal session. Switching tabs
+        // only changes the visible model/PTY; background shells keep running.
+        if (sessions.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                sessions.forEach { item ->
+                    val selected = item.connectionId == session?.connectionId
+                    val itemConnected = viewModel.isConnected(item.connectionId)
+                    Surface(
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable {
+                            viewModel.activateTerminalSession(item.connectionId)
+                        }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(
+                                        if (itemConnected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outline,
+                                        RoundedCornerShape(50)
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = item.displayName.take(18),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
+                            IconButton(
+                                onClick = { viewModel.closeTerminalSession(item.connectionId) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Text(
+                                    text = "×",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (connection != null) "${connection.username}@${connection.host}:${connection.port}" else "Terminal",
+                text = if (currentConnection != null) "${currentConnection.username}@${currentConnection.host}:${currentConnection.port}"
+                else session?.displayName ?: "Terminal",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1
@@ -233,8 +332,10 @@ fun TerminalScreen(
             }
             IconButton(
                 onClick = {
-                    model.clearAll()
-                    model.updateScreen()
+                    if (session != null) {
+                        model.clearAll()
+                        model.updateScreen()
+                    }
                 },
                 modifier = Modifier.size(40.dp)
             ) {
@@ -250,7 +351,7 @@ fun TerminalScreen(
                     // If the remote app enabled bracketed paste (CSI ?2004h),
                     // wrap the text in ESC[200~ ... ESC[201~ so it is delivered
                     // as a paste rather than a stream of keystrokes.
-                    if (isConnected && connection != null) {
+                    if (session != null && sessionConnected) {
                         val clip = clipboard.getText()
                         if (clip != null) {
                             val text = clip.text
@@ -294,14 +395,41 @@ fun TerminalScreen(
             val desiredCols = ((paneWidthDp - 8f) / charWidthDp).toInt().coerceIn(20, 200)
             val desiredRows = ((viewportHeightDp - 8f) / lineHeightDp).toInt().coerceIn(6, 80)
 
-            LaunchedEffect(desiredCols, desiredRows) {
-                if (model.cols != desiredCols || model.rows != desiredRows) {
-                    viewModel.resizeTerminal(desiredCols, desiredRows)
-                    gridLabel = "${model.cols}×${model.rows}"
+            LaunchedEffect(session?.connectionId, desiredCols, desiredRows) {
+                val target = session ?: return@LaunchedEffect
+                if (target.model.cols != desiredCols || target.model.rows != desiredRows) {
+                    viewModel.resizeTerminal(target.connectionId, desiredCols, desiredRows)
+                }
+                gridLabel = "${target.model.cols}×${target.model.rows}"
+            }
+
+            if (session == null) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "No open terminal session",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (connection != null && isConnected) {
+                        Button(onClick = { viewModel.ensureTerminalShell(connection.id) }) {
+                            Text("Open terminal")
+                        }
+                    } else {
+                        Text(
+                            text = "Connect to a host to start a shell",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
-            if (isSplitScreen) {
+            if (session != null && isSplitScreen) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     TerminalDisplay(
                         model = model,
@@ -316,7 +444,7 @@ fun TerminalScreen(
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
-            } else {
+            } else if (session != null) {
                 TerminalDisplay(
                     model = model,
                     fontSize = fontSize,
@@ -334,11 +462,11 @@ fun TerminalScreen(
             // (nano, vim, htop…). The field is never reset while the user is
             // typing (that desyncs IMEs); its head is trimmed occasionally to
             // bound memory, which is invisible to the delta computation.
-            var inputBuffer by remember { mutableStateOf("") }
+            var inputBuffer by remember(session?.connectionId) { mutableStateOf("") }
             BasicTextField(
                 value = inputBuffer,
                 onValueChange = { new ->
-                    if (!shellStarted || connection == null) {
+                    if (!shellStarted || session == null) {
                         inputBuffer = new
                         return@BasicTextField
                     }
@@ -745,4 +873,10 @@ private fun ShortcutButton(label: String, onClick: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

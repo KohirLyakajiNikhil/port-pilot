@@ -45,6 +45,26 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import android.content.Intent
 
+/**
+ * One interactive SSH terminal session. Each connection can keep a live shell
+ * with its own screen buffer and parser, so switching tabs never kills or
+ * scrambles another host's terminal.
+ */
+class TerminalSession(
+    val connectionId: String,
+    val displayName: String,
+    cols: Int = TERMINAL_COLS,
+    rows: Int = TERMINAL_ROWS,
+    val model: TerminalModel = TerminalModel(rows = rows, cols = cols),
+    val parser: AnsiParser = AnsiParser()
+) {
+    internal val _started = MutableStateFlow(false)
+    val started: StateFlow<Boolean> = _started.asStateFlow()
+    internal var cols: Int = cols
+    internal var rows: Int = rows
+    internal var starting: Boolean = false
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // Debug log file: written to /storage/emulated/0/Documents/portpilot-debug.log
@@ -80,18 +100,22 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     private var shellScopeJob: Job? = null
 
-    // Interactive terminal lives in the ViewModel so the screen contents,
-    // scrollback and shell session survive tab switches, rotation and the app
+    // Interactive terminals live in the ViewModel so screen contents,
+    // scrollback and shell sessions survive tab switches, rotation and the app
     // going to the background (the ViewModel and foreground SSH service stay
-    // alive while the activity is not visible).
-    val terminalModel = TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS)
-    private val terminalParser = AnsiParser()
-    private val _terminalShellStarted = MutableStateFlow(false)
-    val terminalShellStarted: StateFlow<Boolean> = _terminalShellStarted.asStateFlow()
-    private var terminalShellConnectionId: String? = null
-    private var terminalShellStarting = false
-    private var terminalCols = TERMINAL_COLS
-    private var terminalRows = TERMINAL_ROWS
+    // alive while the activity is not visible). Each connection gets its own
+    // session; multiple shells can stay open at once.
+    private val terminalSessions = LinkedHashMap<String, TerminalSession>()
+    private val _terminalSessionsState = MutableStateFlow<List<TerminalSession>>(emptyList())
+    val terminalSessionsState: StateFlow<List<TerminalSession>> = _terminalSessionsState.asStateFlow()
+    private val _activeTerminalSession = MutableStateFlow<TerminalSession?>(null)
+    val activeTerminalSession: StateFlow<TerminalSession?> = _activeTerminalSession.asStateFlow()
+    private var lastTerminalCols = TERMINAL_COLS
+    private var lastTerminalRows = TERMINAL_ROWS
+
+    // Trusted host keys shown in Settings → Known Hosts.
+    private val _knownHosts = MutableStateFlow<List<HostKeyRecord>>(emptyList())
+    val knownHosts: StateFlow<List<HostKeyRecord>> = _knownHosts.asStateFlow()
 
     private val _sftpState = MutableStateFlow(SftpUiState())
     val sftpState: StateFlow<SftpUiState> = _sftpState.asStateFlow()
@@ -138,6 +162,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         loadSnippets()
         loadAlertRules()
         loadSettings()
+        loadKnownHosts()
     }
 
     fun loadConnections() {
@@ -252,8 +277,9 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 )
                 startStatsMonitoring(connection.id)
                 if (connection.autoReconnect) startAutoReconnectWatcher(connection)
-                if (terminalShellConnectionId == connection.id && !terminalShellStarting && !connectionManager.isShellOpen(connection.id)) {
-                    ensureTerminalShell(connection.id)
+                val session = terminalSessions[connection.id]
+                if (session != null && !session.starting && !connectionManager.isShellOpen(connection.id)) {
+                    ensureTerminalShell(connection.id, activate = _activeTerminalSession.value == null || _activeTerminalSession.value === session)
                 }
             } else {
                 appendTerminal(listOf("— Connection failed: ${status.errorMessage ?: "unknown error"} —"))
@@ -299,6 +325,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 )
                 return@launch
             }
+            loadKnownHosts()
             val connection = _connections.value.firstOrNull { it.id == pending.connectionId }
                 ?: _selectedConnection.value?.takeIf { it.id == pending.connectionId }
             if (connection != null) connect(connection)
@@ -346,31 +373,58 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     /**
      * Starts the persistent terminal shell for [connectionId] if it is not
-     * already running. Output is parsed into [terminalModel], which stays alive
+     * already running. Output is parsed into the session's terminal model, which stays alive
      * across tab switches and screen rotation.
      */
-    fun ensureTerminalShell(connectionId: String) {
-        if (terminalShellConnectionId == connectionId &&
-            (terminalShellStarting || (_terminalShellStarted.value && connectionManager.isShellOpen(connectionId)))
-        ) {
+    private fun publishTerminalSessions() {
+        _terminalSessionsState.value = terminalSessions.values.toList()
+    }
+
+    /**
+     * Opens (or re-attaches to) the terminal session for [connectionId].
+     * Other connections' sessions stay alive in the background.
+     */
+    fun ensureTerminalShell(connectionId: String, activate: Boolean = true) {
+        val existing = terminalSessions[connectionId]
+        if (existing != null) {
+            if (activate) _activeTerminalSession.value = existing
+            if (existing.starting) return
+            if (existing._started.value && connectionManager.isShellOpen(connectionId)) return
+            startTerminalSession(existing)
             return
         }
-        val previous = terminalShellConnectionId
-        if (previous != null && previous != connectionId) {
-            connectionManager.closeShell(previous)
+        val conn = _connections.value.firstOrNull { it.id == connectionId }
+            ?: _selectedConnection.value?.takeIf { it.id == connectionId }
+        val displayName = when {
+            conn != null && conn.name.isNotBlank() -> conn.name
+            conn != null -> "${conn.username}@${conn.host}"
+            else -> connectionId
         }
-        terminalShellConnectionId = connectionId
-        terminalShellStarting = true
-        val startCols = terminalCols
-        val startRows = terminalRows
-        // Answer Device Status Report (CSI 6 n) so vim/nano don't hang waiting
-        // for the cursor position: respond with ESC[{row};{col}R (1-based).
-        terminalParser.cursorPositionReporter = { row, col ->
-            val id = terminalShellConnectionId
-            if (id != null && _terminalShellStarted.value && connectionManager.isShellOpen(id)) {
-                connectionManager.sendShellInput(id, "\u001B[${row};${col}R")
+        val session = TerminalSession(
+            connectionId = connectionId,
+            displayName = displayName,
+            cols = lastTerminalCols,
+            rows = lastTerminalRows
+        )
+        terminalSessions[connectionId] = session
+        publishTerminalSessions()
+        if (activate || _activeTerminalSession.value == null) {
+            _activeTerminalSession.value = session
+        }
+        startTerminalSession(session)
+    }
+
+    private fun startTerminalSession(session: TerminalSession) {
+        val connectionId = session.connectionId
+        session.starting = true
+        session._started.value = false
+        session.parser.cursorPositionReporter = { row, col ->
+            if (session._started.value && connectionManager.isShellOpen(connectionId)) {
+                connectionManager.sendShellInput(connectionId, "\u001B[${row};${col}R")
             }
         }
+        val startCols = session.cols
+        val startRows = session.rows
         connectionManager.startShell(
             connectionId = connectionId,
             termType = _settings.value.defaultTerminalType,
@@ -378,52 +432,82 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             rows = startRows,
             onOutput = { text ->
                 for (ch in text) {
-                    terminalParser.feed(ch, terminalModel)
+                    session.parser.feed(ch, session.model)
                 }
-                terminalModel.updateScreen()
+                session.model.updateScreen()
             },
             onStarted = { started ->
-                terminalShellStarting = false
-                if (terminalShellConnectionId != connectionId) {
+                session.starting = false
+                if (terminalSessions[connectionId] !== session) {
                     if (started) connectionManager.closeShell(connectionId)
                     return@startShell
                 }
-                _terminalShellStarted.value = started
+                session._started.value = started
                 if (!started) {
-                    terminalModel.writeString("Failed to start interactive shell.\n")
-                    terminalModel.updateScreen()
+                    session.model.writeString("Failed to start interactive shell.\n")
+                    session.model.updateScreen()
                 } else {
                     // A fresh shell must start from a clean slate: without this,
                     // modes left behind by the previous session (application
                     // cursor keys, bracketed paste, alternate screen) leak into
                     // the new shell and break arrow keys / paste at the prompt.
-                    terminalModel.reset()
-                    if (startCols != terminalCols || startRows != terminalRows) {
-                        // The viewport changed while the shell was starting.
-                        connectionManager.resizeShell(connectionId, terminalCols, terminalRows)
+                    session.model.reset()
+                    val startup = _connections.value.firstOrNull { it.id == connectionId }?.startupCommand
+                    if (!startup.isNullOrBlank()) {
+                        viewModelScope.launch {
+                            delay(400)
+                            if (terminalSessions[connectionId] === session &&
+                                session._started.value &&
+                                connectionManager.isShellOpen(connectionId)
+                            ) {
+                                connectionManager.sendShellInput(connectionId, startup + "\r")
+                            }
+                        }
                     }
                 }
             }
         )
     }
 
-    /** Resizes the terminal grid and remote PTY to the measured viewport. */
-    fun resizeTerminal(cols: Int, rows: Int) {
-        if (cols == terminalCols && rows == terminalRows) return
-        terminalCols = cols
-        terminalRows = rows
-        terminalModel.resize(rows, cols)
-        val id = terminalShellConnectionId
-        if (id != null && _terminalShellStarted.value && connectionManager.isShellOpen(id)) {
-            connectionManager.resizeShell(id, cols, rows)
+    /** Switches the visible terminal tab and selects its host for other tabs. */
+    fun activateTerminalSession(connectionId: String) {
+        val session = terminalSessions[connectionId] ?: return
+        _activeTerminalSession.value = session
+        val conn = _connections.value.firstOrNull { it.id == connectionId }
+        if (conn != null && _selectedConnection.value?.id != connectionId) {
+            selectConnection(conn)
         }
     }
 
-    private fun closeTerminalShell(connectionId: String) {
+    /** Closes one terminal tab; other sessions stay connected. */
+    fun closeTerminalSession(connectionId: String) {
+        val session = terminalSessions.remove(connectionId) ?: return
+        session.starting = false
+        session._started.value = false
+        session.parser.cursorPositionReporter = null
         connectionManager.closeShell(connectionId)
-        if (terminalShellConnectionId == connectionId) {
-            terminalShellStarting = false
-            _terminalShellStarted.value = false
+        if (_activeTerminalSession.value === session) {
+            val next = terminalSessions.values.lastOrNull()
+            _activeTerminalSession.value = next
+            val conn = next?.let { n -> _connections.value.firstOrNull { it.id == n.connectionId } }
+            if (conn != null) selectConnection(conn)
+        }
+        publishTerminalSessions()
+    }
+
+    /** Resizes the grid and remote PTY of one terminal session. */
+    fun resizeTerminal(connectionId: String, cols: Int, rows: Int) {
+        lastTerminalCols = cols
+        lastTerminalRows = rows
+        val session = terminalSessions[connectionId] ?: return
+        if (session.cols == cols && session.rows == rows &&
+            session.model.cols == cols && session.model.rows == rows
+        ) return
+        session.cols = cols
+        session.rows = rows
+        session.model.resize(rows, cols)
+        if (session._started.value && connectionManager.isShellOpen(connectionId)) {
+            connectionManager.resizeShell(connectionId, cols, rows)
         }
     }
 
@@ -436,8 +520,12 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 if (connectionManager.isConnectionAlive(connection.id)) continue
 
                 appendTerminal(listOf("", "— Connection lost. Reconnecting… —"))
-                if (terminalShellConnectionId == connection.id) {
-                    closeShell(connection.id)
+                terminalSessions[connection.id]?.let { session ->
+                    // Keep the terminal tab and its scrollback; only the remote
+                    // shell died. It is restarted after reconnecting.
+                    session._started.value = false
+                    session.starting = false
+                    connectionManager.closeShell(connection.id)
                 }
                 _status.value = ConnectionStatus(
                     connectionId = connection.id,
@@ -462,8 +550,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                         )
                         loadConnections()
                         startStatsMonitoring(connection.id)
-                        if (terminalShellConnectionId == connection.id) {
-                            ensureTerminalShell(connection.id)
+                        if (terminalSessions.containsKey(connection.id)) {
+                            ensureTerminalShell(
+                                connection.id,
+                                activate = _activeTerminalSession.value?.connectionId == connection.id
+                            )
                         }
                         reconnected = true
                         break
@@ -493,9 +584,15 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 closeShell(id)
                 connectionManager.disconnect(id)
             }
-            terminalShellConnectionId?.let { closeTerminalShell(it) }
-            terminalShellConnectionId = null
-            terminalModel.clearAll()
+            terminalSessions.values.forEach { session ->
+                session.starting = false
+                session._started.value = false
+                connectionManager.closeShell(session.connectionId)
+            }
+            terminalSessions.clear()
+            _activeTerminalSession.value = null
+            publishTerminalSessions()
+            _knownHosts.value = emptyList()
             stopStatsMonitoring()
             runCatching { ConnectionRepository.clearAllData() }
             runCatching { HostKeyRepository.clearAll() }
@@ -520,10 +617,32 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun closeShell(connectionId: String) {
-        closeTerminalShell(connectionId)
+        closeTerminalSession(connectionId)
         shellScopeJob?.cancel()
         shellScopeJob = null
         _shellOutput.value = null
+    }
+
+    // ------------------------------------------------------------------ Known hosts
+
+    fun loadKnownHosts() {
+        viewModelScope.launch {
+            _knownHosts.value = runCatching { HostKeyRepository.listAll() }.getOrDefault(emptyList())
+        }
+    }
+
+    fun deleteKnownHost(record: HostKeyRecord) {
+        viewModelScope.launch {
+            runCatching { HostKeyRepository.delete(record.host, record.port) }
+            loadKnownHosts()
+        }
+    }
+
+    fun clearKnownHosts() {
+        viewModelScope.launch {
+            runCatching { HostKeyRepository.clearAll() }
+            loadKnownHosts()
+        }
     }
 
     fun isShellOpen(connectionId: String): Boolean {
@@ -576,7 +695,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun mkdir(path: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value ?: return
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(false)
+            return
+        }
         connectionManager.mkdir(conn.id, path) { ok ->
             if (ok) refreshSftp(_sftpState.value.path)
             callback(ok)
@@ -584,7 +707,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun uploadFile(localPath: String, remotePath: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value ?: return
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(false)
+            return
+        }
         connectionManager.upload(conn.id, localPath, remotePath) { ok ->
             if (ok) refreshSftp(_sftpState.value.path)
             callback(ok)
@@ -592,14 +719,22 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun downloadFile(remotePath: String, localPath: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value ?: return
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(false)
+            return
+        }
         connectionManager.download(conn.id, remotePath, localPath) { ok ->
             callback(ok)
         }
     }
 
     fun renameFile(oldPath: String, newPath: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value ?: return
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(false)
+            return
+        }
         connectionManager.rename(conn.id, oldPath, newPath) { ok ->
             if (ok) refreshSftp(_sftpState.value.path)
             callback(ok)
@@ -607,7 +742,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun deleteFile(path: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value ?: return
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(false)
+            return
+        }
         connectionManager.deleteFile(conn.id, path) { ok ->
             if (ok) refreshSftp(_sftpState.value.path)
             callback(ok)
@@ -615,7 +754,15 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun deleteFiles(paths: List<String>, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value ?: return
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(false)
+            return
+        }
+        if (paths.isEmpty()) {
+            callback(true)
+            return
+        }
         var completed = 0
         var allOk = true
         for (path in paths) {
@@ -637,7 +784,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun chmodFile(path: String, permissions: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value ?: return
+        val conn = _selectedConnection.value
+        if (conn == null || !connectionManager.isConnected(conn.id)) {
+            callback(false)
+            return
+        }
         connectionManager.chmod(conn.id, path, permissions) { ok ->
             if (ok) refreshSftp(_sftpState.value.path)
             callback(ok)

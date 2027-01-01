@@ -38,6 +38,7 @@ fun ConnectionForm(
     onConnectTimeoutChange: (String) -> Unit,
     onKeepAliveChange: (String) -> Unit,
     onBrowseKey: () -> Unit,
+    onStartupCommandChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAdvanced by remember { mutableStateOf(false) }
@@ -199,6 +200,16 @@ fun ConnectionForm(
                     modifier = Modifier.weight(1f)
                 )
             }
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = connection.startupCommand.orEmpty(),
+                onValueChange = onStartupCommandChange,
+                label = { Text("Startup command (optional)") },
+                placeholder = { Text("e.g. cd /var/www && tmux attach") },
+                supportingText = { Text("Sent automatically after the shell starts") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

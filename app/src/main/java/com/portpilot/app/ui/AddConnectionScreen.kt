@@ -51,6 +51,7 @@ fun AddConnectionScreen(
     var group by remember(initialId) { mutableStateOf(initialConnection?.group.orEmpty()) }
     var tagsInput by remember(initialId) { mutableStateOf(initialConnection?.tags?.joinToString(",").orEmpty()) }
     var isFavorite by remember(initialId) { mutableStateOf(initialConnection?.isFavorite ?: false) }
+    var startupCommand by remember(initialId) { mutableStateOf(initialConnection?.startupCommand.orEmpty()) }
 
     val context = LocalContext.current
     val keyFilePicker = rememberLauncherForActivityResult(
@@ -171,7 +172,8 @@ fun AddConnectionScreen(
                 isFavorite = isFavorite,
                 autoReconnect = autoReconnect,
                 maxReconnectAttempts = original?.maxReconnectAttempts ?: 5,
-                reconnectDelaySeconds = original?.reconnectDelaySeconds ?: 10
+                reconnectDelaySeconds = original?.reconnectDelaySeconds ?: 10,
+                startupCommand = startupCommand.trim().ifBlank { null }
             ),
             isEditing = isEditing,
             existingCredentialAvailable = existingCredentialForCurrentMethod,
@@ -188,6 +190,7 @@ fun AddConnectionScreen(
             onConnectTimeoutChange = { connectTimeout = it.filter(Char::isDigit).take(3) },
             onKeepAliveChange = { keepAlive = it.filter(Char::isDigit).take(3) },
             onBrowseKey = { runCatching { keyFilePicker.launch(arrayOf("*/*")) } },
+            onStartupCommandChange = { startupCommand = it },
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -327,7 +330,8 @@ fun AddConnectionScreen(
                             isFavorite = isFavorite,
                             autoReconnect = autoReconnect,
                             maxReconnectAttempts = original?.maxReconnectAttempts ?: 5,
-                            reconnectDelaySeconds = original?.reconnectDelaySeconds ?: 10
+                            reconnectDelaySeconds = original?.reconnectDelaySeconds ?: 10,
+                            startupCommand = startupCommand.trim().ifBlank { null }
                         )
                     )
                 },

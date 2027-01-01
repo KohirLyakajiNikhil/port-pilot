@@ -1,5 +1,11 @@
 package com.portpilot.app.ui
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -22,6 +29,10 @@ import com.portpilot.app.R
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.SftpFile
 import com.portpilot.app.data.TransferItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
@@ -54,6 +65,8 @@ private fun SftpConnectedContent(
 ) {
     val state by viewModel.sftpState.collectAsState()
     val transfers by viewModel.transferState.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val currentPath = state.path.ifBlank { "/" }
     var pathDraft by remember { mutableStateOf(currentPath) }
     var selectedFiles by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -103,6 +116,72 @@ private fun SftpConnectedContent(
 
     fun selectedFileObjects(): List<SftpFile> =
         state.files.filter { selectedFiles.contains(it.path ?: "") }
+
+    fun displayNameFor(uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) {
+                        val value = cursor.getString(index)
+                        if (!value.isNullOrBlank()) return value
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "upload.bin"
+    }
+
+    // Picked documents come from Android's Storage Access Framework as URIs.
+    // Copy each into our cache (on IO) and let SSH upload the local file, then
+    // delete the cache copy and refresh the remote directory.
+    fun uploadNext(uris: List<Uri>, index: Int, okCount: Int, failCount: Int) {
+        if (index >= uris.size) {
+            val message = when {
+                failCount == 0 -> "Uploaded $okCount file(s)"
+                okCount == 0 -> "Upload failed"
+                else -> "Uploaded $okCount, failed $failCount"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = uris[index]
+        val name = displayNameFor(uri)
+        val cacheFile = File(context.cacheDir, "${System.nanoTime()}_${cacheFileNameFor(name)}")
+        val destination = joinRemotePath(state.path.ifBlank { "/" }, name)
+        scope.launch {
+            val copied = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        cacheFile.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("Could not open picked file")
+                    true
+                }.getOrDefault(false)
+            }
+            if (!copied) {
+                cacheFile.delete()
+                uploadNext(uris, index + 1, okCount, failCount + 1)
+                return@launch
+            }
+            viewModel.uploadFile(cacheFile.absolutePath, destination) { ok ->
+                cacheFile.delete()
+                uploadNext(
+                    uris,
+                    index + 1,
+                    okCount + if (ok) 1 else 0,
+                    failCount + if (ok) 0 else 1
+                )
+            }
+        }
+    }
+
+    val uploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            uploadNext(uris, 0, 0, 0)
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -228,6 +307,15 @@ private fun SftpConnectedContent(
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_upward),
                         contentDescription = "Parent directory"
+                    )
+                }
+                IconButton(onClick = {
+                    runCatching { uploadLauncher.launch(arrayOf("*/*")) }
+                        .onFailure { Toast.makeText(context, "No file picker available", Toast.LENGTH_SHORT).show() }
+                }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_upload),
+                        contentDescription = "Upload files"
                     )
                 }
                 IconButton(onClick = { showNewFolderDialog = true }) {

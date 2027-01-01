@@ -187,6 +187,7 @@ object ConnectionRepository {
             put("reconnectDelaySeconds", c.reconnectDelaySeconds)
             put("compression", c.compression)
             put("compressionLevel", c.compressionLevel)
+            put("startupCommand", c.startupCommand ?: "")
         }
     }
 
@@ -231,7 +232,8 @@ object ConnectionRepository {
             maxReconnectAttempts = obj.optInt("maxReconnectAttempts", 5),
             reconnectDelaySeconds = obj.optInt("reconnectDelaySeconds", 10),
             compression = obj.optBoolean("compression", false),
-            compressionLevel = obj.optInt("compressionLevel", 6).coerceIn(1, 9)
+            compressionLevel = obj.optInt("compressionLevel", 6).coerceIn(1, 9),
+            startupCommand = obj.optString("startupCommand").ifBlank { null }
         )
     }
 
@@ -492,6 +494,7 @@ object ConnectionRepository {
                 put("autoReconnect", settings.autoReconnect)
                 put("hostKeyChecking", settings.hostKeyChecking)
                 put("defaultTerminalType", settings.defaultTerminalType)
+                put("keepScreenOn", settings.keepScreenOn)
             }
             requireContext().connectionsDataStore.edit { settingsStore ->
                 settingsStore[SETTINGS_KEY] = json.toString()
@@ -511,7 +514,8 @@ object ConnectionRepository {
                     keepAliveSeconds = json.optInt("keepAliveSeconds", 30),
                     autoReconnect = json.optBoolean("autoReconnect", false),
                     hostKeyChecking = json.optString("hostKeyChecking", "Ask on first connect"),
-                    defaultTerminalType = json.optString("defaultTerminalType", "xterm-256color")
+                    defaultTerminalType = json.optString("defaultTerminalType", "xterm-256color"),
+                    keepScreenOn = json.optBoolean("keepScreenOn", false)
                 )
             } catch (_: Exception) {
                 AppSettings()

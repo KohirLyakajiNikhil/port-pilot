@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -47,12 +48,14 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val settings by viewModel.settings.collectAsState()
+    val knownHosts by viewModel.knownHosts.collectAsState()
     val selectedConnection by viewModel.selectedConnection.collectAsState()
     val isConnected = viewModel.isConnected(selectedConnection?.id ?: "")
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var expandedToolsSection by remember { mutableStateOf<String?>(null) }
+    var expandedSshSection by remember { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
 
@@ -148,6 +151,31 @@ fun SettingsScreen(
                         viewModel.saveSettings(settings.copy(terminalFontSize = value))
                     }
                 )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Keep screen on in terminal",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Prevent the display from sleeping while a terminal is open",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.keepScreenOn,
+                        onCheckedChange = { checked ->
+                            viewModel.saveSettings(settings.copy(keepScreenOn = checked))
+                        }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -229,6 +257,26 @@ fun SettingsScreen(
                         viewModel.saveSettings(settings.copy(defaultTerminalType = value))
                     }
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsSectionButton(
+                    icon = painterResource(R.drawable.ic_key),
+                    title = "Known Hosts",
+                    subtitle = if (knownHosts.isEmpty()) "No trusted server keys yet"
+                    else "${knownHosts.size} trusted server key(s)",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    isExpanded = expandedSshSection == "knownhosts",
+                    onClick = {
+                        val opening = expandedSshSection != "knownhosts"
+                        expandedSshSection = if (opening) "knownhosts" else null
+                        if (opening) viewModel.loadKnownHosts()
+                    }
+                )
+                if (expandedSshSection == "knownhosts") {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    KnownHostsSettingsPage(viewModel = viewModel)
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -684,6 +732,108 @@ private fun ModernSnippetCard(
                 }
             }
         }
+    }
+}
+
+// =====================================================================
+// Known hosts manager
+// =====================================================================
+
+@Composable
+private fun KnownHostsSettingsPage(viewModel: AppViewModel) {
+    val knownHosts by viewModel.knownHosts.collectAsState()
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Text(
+            text = "Trusted host keys",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "These fingerprints are remembered after you approve a server. Remove one if a server was reinstalled or you no longer trust it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        if (knownHosts.isEmpty()) {
+            Text(
+                text = "No trusted hosts yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        } else {
+            knownHosts.forEach { record ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${record.host}:${record.port}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = record.keyType,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            SelectionContainer {
+                                Text(
+                                    text = record.fingerprint,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(onClick = { viewModel.deleteKnownHost(record) }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_delete),
+                                contentDescription = "Forget ${record.host}",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            OutlinedButton(onClick = { showClearConfirm = true }) {
+                Text("Remove all trusted keys")
+            }
+        }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Remove all trusted keys?") },
+            text = { Text("You will be asked to verify each server's fingerprint again on the next connection.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirm = false
+                        viewModel.clearKnownHosts()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Remove all")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
