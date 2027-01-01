@@ -62,9 +62,22 @@ fun SettingsScreen(
     var expandedSshSection by remember { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
+    var pendingNotifyPermission by remember { mutableStateOf(false) }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+
+    val notifyPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (pendingNotifyPermission) {
+            pendingNotifyPermission = false
+            viewModel.saveSettings(settings.copy(notifyCommandFinished = granted))
+            if (!granted) {
+                toast("Notification permission denied — alerts stay off")
+            }
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -270,6 +283,39 @@ fun SettingsScreen(
                             uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                             checkedTrackColor = MaterialTheme.colorScheme.primary
                         )
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Notify when commands finish",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Shows a notification with the result when a command completes while Port Pilot is in the background",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.notifyCommandFinished,
+                        onCheckedChange = { checked ->
+                            if (checked &&
+                                android.os.Build.VERSION.SDK_INT >= 33 &&
+                                !androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+                            ) {
+                                pendingNotifyPermission = true
+                                notifyPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.saveSettings(settings.copy(notifyCommandFinished = checked))
+                            }
+                        }
                     )
                 }
             }

@@ -1,5 +1,25 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.0 (build 28) - latest-dev
+
+**Assets:** app-release.apk (signed with the dedicated release key), app-release.aab (Play Store bundle), app-debug.apk
+
+### Added
+
+- **Command history palette (HIST)** — a new HIST button next to SNIP in the terminal: every command you run (typed at the prompt, snippets, multi-server runs, startup commands) is remembered locally, searchable, and re-insertable at the prompt with one tap (nothing executes until you press ENTER). Includes a Clear action; capped at 200 entries, duplicates collapse to the newest.
+- **Notification quick action** — the persistent session notification now shows how many sessions are alive and has a **Disconnect all** button, so you can end every SSH session from the notification shade without opening the app.
+- **"Command finished" alerts** — opt-in setting (Connection Defaults → *Notify when commands finish*): when a one-shot command, snippet, or multi-server run completes while Port Pilot is in the background, you get a notification with the first line of output. On Android 13+ the toggle requests the notification permission; alerts never fire while the app is on screen.
+
+### Fixed
+
+- **Flaky credential test** — the tampered-ciphertext test now flips a base64 character deterministically instead of relying on the random IV containing the letter "A".
+
+### Testing
+
+- New unit tests: prompt-command extraction (bash/root/mysql/starship prompts, redirects, `$VAR` preservation, edge cases). Full suite: 141 tests, 141 pass.
+
+---
+
 ## Port Pilot v1.8.0 (build 27) - latest-dev
 
 **Assets:** app-release.apk (signed with the dedicated release key), app-release.aab (Play Store bundle), app-debug.apk

@@ -87,6 +87,7 @@
     <string name="channel_ssh">SSH Connections</string>
     <string name="notification_channel_desc">Keeps SSH connections alive in the background</string>
     <string name="notification_active_connection">Active SSH connection</string>
+    <string name="notification_disconnect_all">Disconnect all</string>
     <string name="notification_tap_to_return">Tap to return to Port Pilot</string>
 
     <!-- Actions -->

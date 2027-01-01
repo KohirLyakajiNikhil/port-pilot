@@ -26,10 +26,14 @@ import com.portpilot.app.data.DockerImage
 import com.portpilot.app.data.BackupRecord
 import com.portpilot.app.data.BackupResult
 import com.portpilot.app.data.AppSettings
+import com.portpilot.app.data.CommandHistoryEntry
+import com.portpilot.app.data.CommandHistoryRepository
 import com.portpilot.app.data.SshKeyRecord
 import com.portpilot.app.data.SshKeyRepository
 import com.portpilot.app.service.SshConnectionManager
 import com.portpilot.app.service.SshKeyGenerator
+import com.portpilot.app.util.AppForegroundTracker
+import com.portpilot.app.util.CommandNotifier
 import com.portpilot.app.service.SshService
 import com.portpilot.app.terminal.AnsiParser
 import com.portpilot.app.terminal.TERMINAL_COLS
@@ -157,6 +161,10 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     private val _sshKeys = MutableStateFlow<List<SshKeyRecord>>(emptyList())
     val sshKeys: StateFlow<List<SshKeyRecord>> = _sshKeys.asStateFlow()
 
+    // Most-recent-first history of commands run through Port Pilot.
+    private val _commandHistory = MutableStateFlow<List<CommandHistoryEntry>>(emptyList())
+    val commandHistory: StateFlow<List<CommandHistoryEntry>> = _commandHistory.asStateFlow()
+
     private var statsJob: Job? = null
     private var statsInFlight = false
     private var sftpRequestId = 0L
@@ -167,12 +175,15 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         ConnectionRepository.initialize(application)
         HostKeyRepository.initialize(application)
         SshKeyRepository.initialize(application)
+        CommandHistoryRepository.initialize(application)
+        AppForegroundTracker.register(application)
         loadConnections()
         loadSnippets()
         loadAlertRules()
         loadSettings()
         loadKnownHosts()
         loadSshKeys()
+        loadCommandHistory()
     }
 
     fun loadConnections() {
@@ -369,8 +380,10 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     fun executeCommand(command: String, callback: (String) -> Unit = {}) {
         val conn = _selectedConnection.value ?: return
         appendTerminal(listOf("\$ $command"))
+        recordCommandHistory(command, conn.name)
         connectionManager.executeCommand(conn.id, command) { output ->
             appendTerminal(output.lines())
+            maybeNotifyCommandFinished(command, output)
             callback(output)
         }
     }
@@ -464,6 +477,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                     session.model.reset()
                     val startup = _connections.value.firstOrNull { it.id == connectionId }?.startupCommand
                     if (!startup.isNullOrBlank()) {
+                        recordCommandHistory(startup, _connections.value.firstOrNull { it.id == connectionId }?.name)
                         viewModelScope.launch {
                             delay(400)
                             if (terminalSessions[connectionId] === session &&
@@ -607,7 +621,9 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             runCatching { ConnectionRepository.clearAllData() }
             runCatching { HostKeyRepository.clearAll() }
             runCatching { SshKeyRepository.clearAll() }
+            runCatching { CommandHistoryRepository.clearAll() }
             _sshKeys.value = emptyList()
+            _commandHistory.value = emptyList()
             _connections.value = emptyList()
             _selectedConnection.value = null
             _status.value = null
@@ -1062,8 +1078,10 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             return
         }
         appendTerminal(listOf("— Snippet: $command"))
+        recordCommandHistory(command, conn.name)
         connectionManager.executeCommand(conn.id, command) { output ->
             appendTerminal(output.lines())
+            maybeNotifyCommandFinished(command, output)
             val execution = SnippetExecution(
                 id = UUID.randomUUID().toString(),
                 snippetId = snippet.id,
@@ -1134,6 +1152,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                     )
                 } else e
             }
+            recordCommandHistory(command, "Multi-server")
+            maybeNotifyCommandFinished(
+                command,
+                "Multi-server run completed on ${results.count { it.success }} of ${serverIds.size} host(s)"
+            )
         }
     }
 
@@ -1471,6 +1494,51 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             loadConnections()
             onDone(imported, skipped)
         }
+    }
+
+    // ------------------------------------------------------------------ Command history + notifications
+
+    fun loadCommandHistory() {
+        viewModelScope.launch {
+            _commandHistory.value = runCatching { CommandHistoryRepository.listAll() }.getOrDefault(emptyList())
+        }
+    }
+
+    /**
+     * Records a command for the terminal history palette. Skips blanks, overly
+     * long commands and immediate duplicates.
+     */
+    fun recordCommandHistory(command: String, host: String? = null) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty() || trimmed.length > 500) return
+        if (_commandHistory.value.firstOrNull()?.command == trimmed) return
+        viewModelScope.launch {
+            runCatching {
+                CommandHistoryRepository.add(
+                    CommandHistoryEntry(
+                        command = trimmed,
+                        host = host.orEmpty(),
+                        timestamp = System.currentTimeMillis()
+                    )
+                )
+            }
+            _commandHistory.value = runCatching { CommandHistoryRepository.listAll() }
+                .getOrDefault(_commandHistory.value)
+        }
+    }
+
+    fun clearCommandHistory() {
+        viewModelScope.launch {
+            runCatching { CommandHistoryRepository.clearAll() }
+            _commandHistory.value = emptyList()
+        }
+    }
+
+    /** "Command finished" alerts: only when enabled and the app is backgrounded. */
+    private fun maybeNotifyCommandFinished(command: String, output: String) {
+        if (!_settings.value.notifyCommandFinished) return
+        if (AppForegroundTracker.isForeground) return
+        CommandNotifier.notifyCommandFinished(appContext, command, output)
     }
 
     // ------------------------------------------------------------------ Settings

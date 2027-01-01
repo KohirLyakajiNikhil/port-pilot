@@ -32,6 +32,11 @@ class SshService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
+            ACTION_DISCONNECT_ALL -> {
+                connectionManager.getConnectedConnectionIds().forEach { connectionManager.disconnect(it) }
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
             else -> startForegroundWithNotification()
         }
         return START_STICKY
@@ -47,13 +52,36 @@ class SshService : Service() {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val disconnectIntent = Intent(this, SshService::class.java).apply {
+            action = ACTION_DISCONNECT_ALL
+        }
+        val disconnectPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            disconnectIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val sessionCount = runCatching { connectionManager.getConnectedConnectionIds().size }.getOrDefault(0)
+        val contentText = if (sessionCount > 0) {
+            "$sessionCount session(s) alive · ${getString(R.string.notification_tap_to_return)}"
+        } else {
+            getString(R.string.notification_tap_to_return)
+        }
 
         val notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_notification_ssh)
             .setContentTitle(getString(R.string.notification_active_connection))
-            .setContentText(getString(R.string.notification_tap_to_return))
+            .setContentText(contentText)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
+            .addAction(
+                NotificationCompat.Action.Builder(
+                    0,
+                    getString(R.string.notification_disconnect_all),
+                    disconnectPendingIntent
+                ).build()
+            )
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
@@ -86,5 +114,6 @@ class SshService : Service() {
     companion object {
         const val ACTION_START_FOREGROUND = "com.portpilot.app.action.START_FOREGROUND"
         const val ACTION_STOP_FOREGROUND = "com.portpilot.app.action.STOP_FOREGROUND"
+        const val ACTION_DISCONNECT_ALL = "com.portpilot.app.action.DISCONNECT_ALL"
     }
 }

@@ -75,8 +75,14 @@ class CredentialCipherTest {
     @Test
     fun `tampered ciphertext returns null on decrypt`() {
         val encrypted = CredentialCipher.encrypt("test-data")!!
-        // Tamper with the base64 payload
-        val tampered = "enc:v1:" + encrypted.substringAfter("enc:v1:").replaceFirst("A", "B")
+        // Tamper with the base64 payload deterministically: flip the first
+        // base64 character to a different valid one. (replaceFirst("A","B")
+        // was flaky — a random IV can produce a body with no 'A' at all.)
+        val body = encrypted.substringAfter("enc:v1:")
+        val flipped = "A" + body.substring(1).let { s ->
+            if (body[0] != 'A') s else "B" + s.substring(1)
+        }
+        val tampered = "enc:v1:$flipped"
         val decrypted = CredentialCipher.decrypt(tampered)
         assertNull(decrypted)
     }

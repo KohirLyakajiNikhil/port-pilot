@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -250,6 +251,10 @@ fun TerminalScreen(
     val snippets by viewModel.snippets.collectAsState()
     var showSnippetPicker by remember { mutableStateOf(false) }
 
+    // ---- Command history palette --------------------------------------------
+    val commandHistory by viewModel.commandHistory.collectAsState()
+    var showHistoryPicker by remember { mutableStateOf(false) }
+
     // requestFocus alone does not re-open a keyboard the user dismissed with
     // back — an explicit show() is required on Android, and a stale focus
     // must be cleared first or requestFocus is a no-op.
@@ -274,9 +279,24 @@ fun TerminalScreen(
         }
     }
 
+    /**
+     * Reads the prompt line under the cursor (e.g. "user@host:~$ ls -la") and
+     * stores the typed command in the local history palette.
+     */
+    fun captureCommandHistory() {
+        val snapshot = model.display.value
+        val line = snapshot.lines.getOrNull(snapshot.cursorLine) ?: return
+        val text = line.joinToString("") { it.char.toString() }.trimEnd()
+        val command = TerminalPrompt.extractCommand(text) ?: return
+        viewModel.recordCommandHistory(command, currentConnection?.name)
+    }
+
     fun sendInput(text: String) {
         val targetId = session?.connectionId ?: return
         if (!sessionConnected) return
+        // An ENTER sent on its own (toolbar key or IME newline) means the user
+        // just executed a command: capture the prompt line into the history.
+        if (text == "\r" || text == "\n") captureCommandHistory()
         PortPilotLog.d("TerminalUI", "TX: ${text.replace("\n", "\\n").take(120)}")
         val printable = text
             .replace("\u001B", "<ESC>")
@@ -855,6 +875,13 @@ fun TerminalScreen(
             ) {
                 Text("SNIP", style = MaterialTheme.typography.labelSmall)
             }
+            TextButton(
+                onClick = { showHistoryPicker = true },
+                contentPadding = PaddingValues(horizontal = 5.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Text("HIST", style = MaterialTheme.typography.labelSmall)
+            }
             IconButton(
                 onClick = {
                     // Reliable way to bring the keyboard back, independent of
@@ -944,6 +971,122 @@ fun TerminalScreen(
             onDismiss = { showSnippetPicker = false }
         )
     }
+
+    // Command history palette: searchable, most-recent-first; inserts without
+    // executing.
+    if (showHistoryPicker) {
+        HistoryQuickDialog(
+            history = commandHistory,
+            enabled = sessionConnected,
+            onInsert = { command ->
+                showHistoryPicker = false
+                sendInput(command)
+                Toast.makeText(context, "Inserted — press ENTER to run", Toast.LENGTH_SHORT).show()
+            },
+            onClear = {
+                viewModel.clearCommandHistory()
+                Toast.makeText(context, "History cleared", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showHistoryPicker = false }
+        )
+    }
+}
+
+@Composable
+private fun HistoryQuickDialog(
+    history: List<com.portpilot.app.data.CommandHistoryEntry>,
+    enabled: Boolean,
+    onInsert: (String) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, history) {
+        if (query.isBlank()) history
+        else history.filter { it.command.contains(query, ignoreCase = true) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                painter = painterResource(R.drawable.ic_history),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Command history") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search commands") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = if (history.isEmpty())
+                            "No history yet — commands you run in the terminal or via snippets appear here."
+                        else "No commands match \"$query\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                        items(filtered.size) { index ->
+                            val entry = filtered[index]
+                            TextButton(
+                                onClick = {
+                                    onInsert(entry.command)
+                                },
+                                enabled = enabled,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.Start
+                                ) {
+                                    Text(
+                                        text = entry.command,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (entry.host.isNotBlank()) {
+                                        Text(
+                                            text = entry.host,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onClear,
+                enabled = history.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                )
+            ) {
+                Text("Clear")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

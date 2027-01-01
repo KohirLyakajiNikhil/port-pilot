@@ -271,7 +271,9 @@ data class AppSettings(
     val defaultTerminalType: String = "xterm-256color",
     val keepScreenOn: Boolean = false,
     // Writes a local troubleshooting log (Settings → Data & Storage). Never uploaded.
-    val debugLogging: Boolean = true
+    val debugLogging: Boolean = true,
+    // Posts a notification when a command finishes while the app is backgrounded.
+    val notifyCommandFinished: Boolean = false
 )
 
 // ------------------------------------------------------------------ Docker / Kubernetes
