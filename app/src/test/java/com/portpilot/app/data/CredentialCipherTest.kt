@@ -1,5 +1,7 @@
 package com.portpilot.app.data
 
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -7,8 +9,32 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import javax.crypto.spec.SecretKeySpec
 
 class CredentialCipherTest {
+
+    /**
+     * Deterministic software key standing in for the Android Keystore key. The
+     * AndroidKeyStore provider only exists on a device, so on the JVM the
+     * crypto core (AES-256-GCM, the `enc:v1:` wire format, tamper detection
+     * and IV randomization) is exercised with this key instead. Production
+     * behavior is unchanged: [CredentialCipher.keySource] is restored to the
+     * Keystore source after every test.
+     */
+    private val softwareKey = SecretKeySpec(
+        ByteArray(32) { ((it * 37 + 11) and 0xFF).toByte() },
+        "AES"
+    )
+
+    @BeforeEach
+    fun useSoftwareKey() {
+        CredentialCipher.keySource = { softwareKey }
+    }
+
+    @AfterEach
+    fun restoreKeystoreKey() {
+        CredentialCipher.keySource = CredentialCipher.DEFAULT_KEY_SOURCE
+    }
 
     @Test
     fun `encrypt and decrypt round trip`() {

@@ -1,10 +1,9 @@
 package com.portpilot.app.data
 
-import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import java.security.KeyStore
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -27,18 +26,33 @@ object CredentialCipher {
     private const val GCM_TAG_BITS = 128
     private const val IV_BYTES = 12
 
+    /** Default key source: the non-exportable Android Keystore key. */
+    internal val DEFAULT_KEY_SOURCE: () -> SecretKey = ::getOrCreateKey
+
+    /**
+     * Supplies the AES-256 key for [encrypt]/[decrypt]. Production always uses
+     * [DEFAULT_KEY_SOURCE]; JVM unit tests inject a software key because the
+     * Android Keystore provider only exists on a device (see
+     * CredentialCipherTest). Only tests should ever assign this.
+     */
+    @Volatile
+    internal var keySource: () -> SecretKey = DEFAULT_KEY_SOURCE
+
     fun isEncrypted(value: String?): Boolean = value?.startsWith(PREFIX) == true
 
     fun encrypt(plaintext: String?): String? {
         if (plaintext.isNullOrEmpty()) return null
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, keySource())
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         val packed = ByteArray(iv.size + ciphertext.size)
         System.arraycopy(iv, 0, packed, 0, iv.size)
         System.arraycopy(ciphertext, 0, packed, iv.size, ciphertext.size)
-        return PREFIX + Base64.encodeToString(packed, Base64.NO_WRAP)
+        // java.util.Base64 (available since minSdk 26) keeps this class fully
+        // JVM-testable; output is standard padded base64 without line breaks,
+        // identical to android.util.Base64 NO_WRAP.
+        return PREFIX + Base64.getEncoder().encodeToString(packed)
     }
 
     /**
@@ -51,12 +65,12 @@ object CredentialCipher {
         if (!isEncrypted(stored)) return stored
 
         return runCatching {
-            val packed = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+            val packed = Base64.getDecoder().decode(stored.removePrefix(PREFIX))
             require(packed.size > IV_BYTES) { "Invalid encrypted credential" }
             val iv = packed.copyOfRange(0, IV_BYTES)
             val ciphertext = packed.copyOfRange(IV_BYTES, packed.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.init(Cipher.DECRYPT_MODE, keySource(), GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
         }.getOrNull()
     }

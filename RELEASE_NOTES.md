@@ -1,5 +1,13 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.7.1 (build 26) - latest-dev
+
+### Fixed
+
+- **All unit tests now pass (123/123)** — the 4 long-standing `CredentialCipher` test failures are fixed. The crypto core (AES-256-GCM, `enc:v1:` format, tamper detection, IV randomization) is now fully JVM-testable: the key source is injectable (production still uses the hardware-backed Android Keystore key) and the class uses `java.util.Base64` (API 26+) instead of the Android stub. The stored format is unchanged — existing encrypted credentials decrypt exactly as before. No app-behavior changes in this build.
+
+---
+
 ## Port Pilot v1.7.0 (build 25) - latest-dev
 
 **Assets:** app-release.apk (signed with the dedicated release key), app-release.aab (Play Store bundle), app-debug.apk
