@@ -33,13 +33,16 @@ jobs:
 
       - name: Smoke checks
         run: |
-          file build/mosh-android/out/mosh-client
-          test "$(stat -c%s build/mosh-android/out/mosh-client)" -gt 100000 \
-            || { echo "mosh-client suspiciously small"; exit 1; }
+          for f in build/mosh-android/out/arm64-v8a/libmoshclient.so build/mosh-android/out/x86_64/libmoshclient.so; do
+            file "$f"
+            test "$(stat -c%s "$f")" -gt 500000 || { echo "$f suspiciously small"; exit 1; }
+          done
 
-      - name: Upload mosh-client artifact
+      - name: Upload mosh-client artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: mosh-client-aarch64
-          path: build/mosh-android/out/mosh-client
+          name: mosh-client-abis
+          path: |
+            build/mosh-android/out/arm64-v8a/libmoshclient.so
+            build/mosh-android/out/x86_64/libmoshclient.so
           if-no-files-found: error
