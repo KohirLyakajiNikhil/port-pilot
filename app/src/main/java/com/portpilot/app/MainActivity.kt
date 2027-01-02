@@ -39,6 +39,6 @@ class MainActivity : ComponentActivity() {
         val connectionId = intent?.getStringExtra(
             com.portpilot.app.service.FavoritesWidgetProvider.EXTRA_CONNECT_ID
         ) ?: return
-        WidgetLauncher.pendingConnectionId = connectionId
+        WidgetLauncher.requestConnect(connectionId)
     }
 }

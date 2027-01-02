@@ -49,17 +49,24 @@ fun AppRoot() {
         com.portpilot.app.service.FavoritesWidgetProvider.refreshFromApp(context)
     }
 
-    // One-tap connect from the favorites widget: wait until the host list is
-    // loaded, then connect and switch to the terminal.
+    // One-tap connect from the favorites widget. The pending request is a
+    // StateFlow, so taps that arrive while the app is already open (onNewIntent)
+    // are handled too — previously they were only read when the host list
+    // happened to emit, which made the widget look non-interactive.
     LaunchedEffect(Unit) {
         kotlinx.coroutines.flow.combine(
-            kotlinx.coroutines.flow.flowOf(Unit),
+            com.portpilot.app.service.WidgetLauncher.pendingConnectionId,
             viewModel.connections
-        ) { _, conns -> conns }.collect { conns ->
-            val id = com.portpilot.app.service.WidgetLauncher.pendingConnectionId ?: return@collect
+        ) { id, conns -> id to conns }.collect { (id, conns) ->
+            if (id == null) return@collect
             val conn = conns.firstOrNull { it.id == id } ?: return@collect
-            com.portpilot.app.service.WidgetLauncher.pendingConnectionId = null
-            viewModel.connect(conn)
+            com.portpilot.app.service.WidgetLauncher.consume()
+            if (viewModel.isConnected(conn.id)) {
+                viewModel.selectConnection(conn)
+                viewModel.ensureTerminalShell(conn.id)
+            } else {
+                viewModel.connect(conn)
+            }
             selectedScreen = AppScreen.Terminal
         }
     }

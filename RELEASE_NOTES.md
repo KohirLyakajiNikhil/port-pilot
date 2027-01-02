@@ -1,5 +1,14 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.8 (build 36) - latest-dev
+
+### Improved
+
+- **Home-screen widget redesigned** — bigger, easier-to-read host names (16sp) and details (12sp) on card-style rows, a compact header with an **Open** button, and a clear **Connect** / **Open** action on each host. The widget now adapts to its size (content is centered instead of leaving a large blank area), shows the connected state in green, and explains how to add favorites when empty.
+- **Widget is now truly interactive** — tapping a host reliably connects from cold start *and* while the app is already open (previously a tap while the app was running was ignored, making the widget feel static). Tapping an already-connected host jumps straight to its terminal tab instead of reconnecting; tapping the header/Open opens Port Pilot.
+
+---
+
 ## Port Pilot v1.9.7 (build 35) - latest-dev
 
 ### Added
