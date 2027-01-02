@@ -1,5 +1,13 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.10.3 (build 45) - latest-dev
+
+### Fixed
+
+- **Stop was disabled for running containers** — Docker's status column says "Up 2 minutes" for a running container (never the word "running"), so the running-state check was inverted in practice: Stop stayed disabled, Start was offered for live containers, and plain Remove failed server-side. Running state is now detected from the "Up…" status; Start is only offered for stopped containers, Stop for running ones, and **Remove on a running container proposes `docker rm -f`** (labelled "Force remove") while stopped containers use a plain `docker rm`. Status text is green only while the container is actually up.
+
+---
+
 ## Port Pilot v1.10.2 (build 44) - latest-dev
 
 ### Fixed

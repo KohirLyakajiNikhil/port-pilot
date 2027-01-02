@@ -231,7 +231,9 @@ private fun DockerContent(
                                 Text(
                                     text = container.status,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (container.status.contains("running")) {
+                                    // docker's Status column says "Up 2 minutes" for
+                                    // running containers — it never says "running".
+                                    color = if (container.status.startsWith("Up")) {
                                         MaterialTheme.colorScheme.success
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -249,24 +251,34 @@ private fun DockerContent(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val isRunning = container.status.startsWith("Up")
                                 Button(
                                     onClick = { viewModel.executeDockerCommand(connectionId, "docker start ${container.id}") },
-                                    enabled = !busy && !container.status.contains("running")
+                                    enabled = !busy && !isRunning
                                 ) {
                                     Text("Start")
                                 }
                                 Button(
                                     onClick = { viewModel.executeDockerCommand(connectionId, "docker stop ${container.id}") },
-                                    enabled = !busy && container.status.contains("running")
+                                    enabled = !busy && isRunning
                                 ) {
                                     Text("Stop")
                                 }
                                 Button(
                                     onClick = {
-                                        onConfirmDestructive(
-                                            "docker rm ${container.id}",
-                                            "Remove container ${container.name}?"
-                                        )
+                                        if (isRunning) {
+                                            // `docker rm` refuses running containers; the
+                                            // running variant must use -f.
+                                            onConfirmDestructive(
+                                                "docker rm -f ${container.id}",
+                                                "Force remove running container ${container.name}?"
+                                            )
+                                        } else {
+                                            onConfirmDestructive(
+                                                "docker rm ${container.id}",
+                                                "Remove container ${container.name}?"
+                                            )
+                                        }
                                     },
                                     enabled = !busy,
                                     colors = ButtonDefaults.buttonColors(
