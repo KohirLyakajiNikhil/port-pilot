@@ -1,5 +1,14 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.3 (build 31) - latest-dev
+
+### Fixed
+
+- **Layout spacing restored** — the Android 15 keyboard fix in v1.9.2 accidentally applied the system-bar/keyboard padding twice on every screen, pushing content down and leaving large blank gaps above the tab strip and below the toolbar. Padding is now applied once, so Hosts, Terminal, Files, Settings and dialogs sit correctly again.
+- **Terminal prompt no longer garbled** — bash's window-title escape sequence (`ESC ] 0 ; user@host: ~ BEL`, sent with every prompt) was printed literally as `0;user@host: ~`, making the prompt wrap across multiple lines. OSC/DCS/etc. control strings are now consumed silently like in a desktop terminal, so the prompt renders on one clean line.
+
+---
+
 ## Port Pilot v1.9.2 (build 30) - latest-dev
 
 ### Fixed

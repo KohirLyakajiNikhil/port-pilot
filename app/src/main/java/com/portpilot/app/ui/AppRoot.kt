@@ -139,7 +139,7 @@ fun AppRoot() {
                 .imePadding()
         ) {
         if (editorOpen) {
-            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 AddConnectionScreen(
                     viewModel = viewModel,
                     initialConnection = editingConnection,
@@ -163,48 +163,48 @@ fun AppRoot() {
                     },
                     onDelete = { id -> viewModel.deleteConnection(id) },
                     onQuickConnect = { showQuickConnect = true },
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
 
                 AppScreen.Terminal -> TerminalScreen(
                     connection = connectedConn,
                     isConnected = connectedConn != null,
                     viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
 
                 AppScreen.Stats -> ServerStatsScreen(
                     connection = selectedConnection,
                     isConnected = viewModel.isConnected(selectedConnection?.id ?: ""),
                     viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
 
                 AppScreen.SFTP -> SftpScreen(
                     connection = selectedConnection,
                     isConnected = viewModel.isConnected(selectedConnection?.id ?: ""),
                     viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
 
                 AppScreen.Settings -> SettingsScreen(
                     viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
 
                 AppScreen.Docker -> DockerScreen(
                     viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
 
                 AppScreen.Lock -> LockScreen(
                     viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
 
                 AppScreen.Backup -> BackupScreen(
                     viewModel = viewModel,
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
             }
         }

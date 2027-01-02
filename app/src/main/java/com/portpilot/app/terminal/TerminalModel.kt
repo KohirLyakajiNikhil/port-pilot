@@ -816,6 +816,11 @@ private fun TerminalCell.copy(): TerminalCell {
 enum class AnsiState {
     NORMAL,
     ESCAPE,
+    ESCAPE_SKIP_ONE,
+    OSC,
+    OSC_ESCAPE,
+    STRING,
+    STRING_ESCAPE,
     CSI,
     CSI_PARAM,
     CSI_INTERMEDIATE
@@ -874,6 +879,18 @@ class AnsiParser {
             AnsiState.ESCAPE -> {
                 when (char) {
                     '[' -> state = AnsiState.CSI
+                    // OSC: ESC ] <payload> BEL or ESC \\. Shell prompts set
+                    // the window title this way (PS1 `\[\e]0;\u@\h: \w\a\]`);
+                    // without this handler the payload leaked onto the screen
+                    // as literal text ("0;user@host: ~") and pushed the real
+                    // prompt onto the next line.
+                    ']' -> state = AnsiState.OSC
+                    // DCS (ESC P), SOS (ESC X), PM (ESC ^), APC (ESC _):
+                    // terminated by ST (ESC \\). Ignore their payloads.
+                    'P', 'X', '^', '_' -> state = AnsiState.STRING
+                    // Charset designators / line attributes carry one extra
+                    // byte after the intermediate, e.g. ESC ( B or ESC # 8.
+                    '(', ')', '*', '+', '#', '%' -> state = AnsiState.ESCAPE_SKIP_ONE
                     // Every other two-character escape sequence is complete
                     // once this final byte is processed — the state MUST
                     // return to NORMAL, otherwise the parser stays stuck in
@@ -895,6 +912,29 @@ class AnsiParser {
                 intermediate.clear()
                 privateMode = false
             }
+            AnsiState.ESCAPE_SKIP_ONE -> {
+                // Consume the single designator byte, e.g. 'B' of ESC ( B.
+                state = AnsiState.NORMAL
+                params.clear()
+                intermediate.clear()
+                privateMode = false
+            }
+            AnsiState.OSC -> {
+                when (char) {
+                    '\u0007' -> state = AnsiState.NORMAL // BEL terminator
+                    '\u001B' -> state = AnsiState.OSC_ESCAPE
+                    else -> Unit // payload ignored
+                }
+            }
+            AnsiState.OSC_ESCAPE -> {
+                state = if (char == '\\') AnsiState.NORMAL else AnsiState.OSC
+            }
+            AnsiState.STRING -> {
+                if (char == '\u001B') state = AnsiState.STRING_ESCAPE
+            }
+            AnsiState.STRING_ESCAPE -> {
+                state = if (char == '\\') AnsiState.NORMAL else AnsiState.STRING
+            }
             AnsiState.CSI -> {
                 when (char) {
                     // The first digit/semicolon of a parameter sequence must be
@@ -906,7 +946,7 @@ class AnsiParser {
                         params.add(char.code - '0'.code)
                         state = AnsiState.CSI_PARAM
                     }
-                    '?' -> { privateMode = true; state = AnsiState.CSI_PARAM }
+                    '?', '>', '<', '=', '!' -> { privateMode = true; state = AnsiState.CSI_PARAM }
                     ';' -> {
                         params.add(0)
                         state = AnsiState.CSI_PARAM

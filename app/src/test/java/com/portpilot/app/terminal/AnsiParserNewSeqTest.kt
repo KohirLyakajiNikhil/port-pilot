@@ -292,4 +292,42 @@ class AnsiParserNewSeqTest {
         assertEquals(0, model.cursorRow)
         assertEquals(0, model.cursorCol)
     }
+
+    @Test
+    fun `OSC window title with BEL is ignored and prompt stays on one line`() {
+        val model = TerminalModel(5, 40)
+        val parser = AnsiParser()
+        // Typical bash PS1: \[\e]0;user@host: ~\a\]user@host:~$ 
+        feed(parser, model, "\u001B]0;user@host: ~\u0007user@host:~$ ")
+        val line = model.getVisibleRows()[0].joinToString("") { it.char.toString() }.trimEnd()
+        assertEquals("user@host:~$", line)
+        assertEquals(0, model.cursorRow)
+    }
+
+    @Test
+    fun `OSC terminated by ST is ignored`() {
+        val model = TerminalModel(5, 40)
+        val parser = AnsiParser()
+        feed(parser, model, "\u001B]2;my title\u001B\\OK")
+        val line = model.getVisibleRows()[0].joinToString("") { it.char.toString() }.trimEnd()
+        assertEquals("OK", line)
+    }
+
+    @Test
+    fun `DCS payload terminated by ST is ignored`() {
+        val model = TerminalModel(5, 40)
+        val parser = AnsiParser()
+        feed(parser, model, "A\u001BP1\$r0m\u001B\\B")
+        val line = model.getVisibleRows()[0].joinToString("") { it.char.toString() }.trimEnd()
+        assertEquals("AB", line)
+    }
+
+    @Test
+    fun `charset designator ESC ( B does not leak B as text`() {
+        val model = TerminalModel(5, 20)
+        val parser = AnsiParser()
+        feed(parser, model, "\u001B(Bhi")
+        val line = model.getVisibleRows()[0].joinToString("") { it.char.toString() }.trimEnd()
+        assertEquals("hi", line)
+    }
 }
