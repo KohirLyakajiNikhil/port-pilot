@@ -108,6 +108,9 @@ class SshConnectionManager private constructor(private val context: Context) {
 
     inner class SessionHolder {
         var client: SSHClient? = null
+        // When connecting through a bastion (jump host), the jump SSH client
+        // must stay open for the lifetime of the target session.
+        var jumpClient: SSHClient? = null
         var termType: String = "xterm-256color"
         val activeTunnels = ConcurrentHashMap<String, TunnelHandle>()
         var reconnectJob: Job? = null
@@ -119,6 +122,8 @@ class SshConnectionManager private constructor(private val context: Context) {
             activeTunnels.clear()
             client?.let(::closeClient)
             client = null
+            jumpClient?.let(::closeClient)
+            jumpClient = null
         }
     }
 
@@ -163,6 +168,113 @@ class SshConnectionManager private constructor(private val context: Context) {
         job.start()
     }
 
+    /**
+     * SOCKS5 proxy support: sshj dials through a java.net.Proxy-backed socket
+     * factory. Proxy credentials are provided via a thread-local
+     * Authenticator (java.net.Proxy has no per-socket credential API).
+     */
+    private val proxyCredentials = ThreadLocal<Pair<String, String>?>()
+    @Volatile private var authenticatorInstalled = false
+
+    private fun ensureProxyAuthenticator() {
+        if (authenticatorInstalled) return
+        synchronized(this) {
+            if (authenticatorInstalled) return
+            java.net.Authenticator.setDefault(object : java.net.Authenticator() {
+                override fun getPasswordAuthentication(): java.net.PasswordAuthentication? {
+                    val creds = proxyCredentials.get() ?: return null
+                    return java.net.PasswordAuthentication(creds.first, creds.second.toCharArray())
+                }
+            })
+            authenticatorInstalled = true
+        }
+    }
+
+    private fun proxyConfigured(connection: Connection): Boolean =
+        !connection.proxyHost.isNullOrBlank() && connection.proxyPort in 1..65535
+
+    private fun applySocksProxy(connection: Connection, client: SSHClient) {
+        if (!proxyConfigured(connection)) return
+        ensureProxyAuthenticator()
+        val address = java.net.InetSocketAddress(connection.proxyHost, connection.proxyPort)
+        val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, address)
+        client.setSocketFactory(object : javax.net.SocketFactory() {
+            override fun createSocket(): java.net.Socket = java.net.Socket(proxy)
+            override fun createSocket(host: String?, port: Int): java.net.Socket =
+                java.net.Socket(proxy).apply { connect(java.net.InetSocketAddress(host, port)) }
+            override fun createSocket(host: String?, port: Int, localHost: java.net.InetAddress?, localPort: Int): java.net.Socket =
+                createSocket(host, port)
+            override fun createSocket(host: java.net.InetAddress?, port: Int): java.net.Socket =
+                java.net.Socket(proxy).apply { connect(java.net.InetSocketAddress(host, port)) }
+            override fun createSocket(host: java.net.InetAddress?, port: Int, localHost: java.net.InetAddress?, localPort: Int): java.net.Socket =
+                createSocket(host, port)
+        })
+        val user = connection.proxyUsername?.takeIf { it.isNotBlank() }
+        val pass = connection.proxyPassword
+        if (user != null) {
+            proxyCredentials.set(user to (pass ?: ""))
+        }
+    }
+
+    /** Tunnel through a bastion: jump client + direct-tcpip channel to the target. */
+    private class JumpTunnel(val client: SSHClient, val direct: net.schmizz.sshj.connection.channel.direct.DirectConnection)
+
+    private class JumpOutcome(val tunnel: JumpTunnel?, val pending: PendingHostKey?, val blocked: Boolean)
+
+    private suspend fun connectJump(connection: Connection, settings: AppSettings, hostKeyMode: String): JumpOutcome {
+        val jumpHost = connection.jumpHost?.takeIf { it.isNotBlank() } ?: return JumpOutcome(null, null, false)
+        val jumpPort = connection.jumpPort
+        val jumpUser = connection.jumpUsername?.takeIf { it.isNotBlank() } ?: connection.username
+        val jumpKnownKey = runCatching { HostKeyRepository.find(jumpHost, jumpPort) }.getOrNull()
+        val jumpVerifier = SshHostKeyVerifier(connection.id, jumpKnownKey, hostKeyMode)
+        val jumpClient = SSHClient()
+        try {
+            jumpClient.addHostKeyVerifier(jumpVerifier)
+            jumpClient.connectTimeout = connection.connectTimeoutSeconds.coerceIn(5, 120) * 1000
+            applyKeepAlive(jumpClient, connection.keepAliveSeconds)
+            // The proxy (if any) applies to the outermost hop.
+            applySocksProxy(connection, jumpClient)
+            debugLog("jump connect host=$jumpHost:$jumpPort user=$jumpUser target=${connection.host}:${connection.port}")
+            jumpClient.connect(jumpHost, jumpPort)
+
+            jumpVerifier.policyBlocked?.let { blocked ->
+                runCatching { jumpClient.disconnect() }
+                return JumpOutcome(null, blocked, true)
+            }
+            jumpVerifier.rejection?.let { rejected ->
+                runCatching { jumpClient.disconnect() }
+                return JumpOutcome(null, rejected, false)
+            }
+
+            when (connection.jumpAuthMethod) {
+                Connection.AuthMethod.PASSWORD -> {
+                    jumpClient.authPassword(jumpUser, connection.jumpPassword ?: "")
+                }
+                Connection.AuthMethod.SSH_KEY -> {
+                    val jumpCreds = connection.copy(
+                        privateKey = connection.jumpPrivateKey,
+                        keyPassphrase = connection.jumpKeyPassphrase,
+                        keyFilePath = null
+                    )
+                    val provider = loadKeyProvider(jumpClient, jumpCreds)
+                    jumpClient.authPublickey(jumpUser, provider)
+                }
+            }
+
+            val direct = jumpClient.newDirectConnection(connection.host, connection.port)
+            return JumpOutcome(JumpTunnel(jumpClient, direct), null, false)
+        } catch (e: CancellationException) {
+            runCatching { jumpClient.disconnect() }
+            throw e
+        } catch (e: Exception) {
+            runCatching { jumpClient.disconnect() }
+            debugLog("jump connect FAILED host=$jumpHost:$jumpPort error=${describeError(e)}")
+            throw IllegalStateException(
+                "Jump host $jumpHost:$jumpPort failed: ${describeError(e)}", e
+            )
+        }
+    }
+
     private suspend fun performConnect(connection: Connection): ConnectionStatus {
         coroutineContext.ensureActive()
 
@@ -189,19 +301,44 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
 
         var keepOpen = false
+        var jumpTunnel: JumpTunnel? = null
         try {
             client.addHostKeyVerifier(verifier)
             client.connectTimeout = connection.connectTimeoutSeconds.coerceIn(5, 120) * 1000
             applyKeepAlive(client, connection.keepAliveSeconds)
 
-            // Configure compression
-            runCatching {
-                // sshj compression is configured via DefaultConfig; here we set
-                // a hint that the UI layer can use. SSHClient doesn't expose
-                // compression directly in 0.37.0; it's negotiated via config.
+            // Bastion first: the target client dials through the jump channel.
+            if (!connection.jumpHost.isNullOrBlank()) {
+                val outcome = connectJump(connection, settings, settings.hostKeyChecking)
+                if (outcome.blocked && outcome.pending != null) {
+                    ConnectionRepository.setConnectionStatus(connection.id, false)
+                    return ConnectionStatus(
+                        connectionId = connection.id,
+                        isConnected = false,
+                        status = "error",
+                        errorMessage = "Host key for ${outcome.pending.host}:${outcome.pending.port} is not trusted. " +
+                            "Host key checking is set to \"${HostKeyMode.REJECT}\" in Settings."
+                    )
+                }
+                if (outcome.pending != null) {
+                    ConnectionRepository.setConnectionStatus(connection.id, false)
+                    return ConnectionStatus(
+                        connectionId = connection.id,
+                        isConnected = false,
+                        status = "host_key_unverified",
+                        errorMessage = hostKeyMessage(outcome.pending),
+                        pendingHostKey = outcome.pending
+                    )
+                }
+                jumpTunnel = outcome.tunnel
             }
 
-            client.connect(connection.host, connection.port)
+            if (jumpTunnel != null) {
+                client.connectVia(jumpTunnel.direct)
+            } else {
+                applySocksProxy(connection, client)
+                client.connect(connection.host, connection.port)
+            }
             coroutineContext.ensureActive()
 
             when (connection.authMethod) {
@@ -217,6 +354,7 @@ class SshConnectionManager private constructor(private val context: Context) {
 
             val holder = SessionHolder()
             holder.client = client
+            holder.jumpClient = jumpTunnel?.client
             holder.termType = settings.defaultTerminalType.ifBlank { "xterm-256color" }
             val stored = synchronized(stateLock) {
                 if (coroutineContext[Job]?.isActive == true && connectingClients[connection.id] === client) {
@@ -280,7 +418,11 @@ class SshConnectionManager private constructor(private val context: Context) {
             return failedStatus(connection, e.message?.takeIf { it.isNotBlank() } ?: "Connection failed")
         } finally {
             connectingClients.remove(connection.id, client)
-            if (!keepOpen) closeClient(client)
+            if (!keepOpen) {
+                closeClient(client)
+                jumpTunnel?.client?.let(::closeClient)
+            }
+            proxyCredentials.remove()
         }
     }
 
@@ -314,10 +456,12 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
         val verifier = SshHostKeyVerifier(connection.id, knownKey, testHostKeyMode)
         val client = SSHClient()
+        var jumpTunnel: JumpTunnel? = null
         debugLog(
             "testConnection start host=${connection.host}:${connection.port} user=${connection.username} " +
                 "auth=${connection.authMethod} hostKeyChecking=${settings.hostKeyChecking} " +
-                "knownHostKey=${knownKey != null} keyFile=${connection.keyFilePath != null}"
+                "knownHostKey=${knownKey != null} keyFile=${connection.keyFilePath != null} " +
+                "jumpHost=${connection.jumpHost ?: "none"} proxy=${if (proxyConfigured(connection)) "socks5" else "none"}"
         )
 
         coroutineContext.ensureActive()
@@ -326,7 +470,36 @@ class SshConnectionManager private constructor(private val context: Context) {
             client.addHostKeyVerifier(verifier)
             client.connectTimeout = connection.connectTimeoutSeconds.coerceIn(5, 120) * 1000
             applyKeepAlive(client, connection.keepAliveSeconds)
-            client.connect(connection.host, connection.port)
+
+            if (!connection.jumpHost.isNullOrBlank()) {
+                val outcome = connectJump(connection, settings, testHostKeyMode)
+                if (outcome.blocked && outcome.pending != null) {
+                    return ConnectionStatus(
+                        connectionId = connection.id,
+                        isConnected = false,
+                        status = "error",
+                        errorMessage = "Host key for ${outcome.pending.host}:${outcome.pending.port} is not trusted. " +
+                            "Host key checking is set to \"${HostKeyMode.REJECT}\" in Settings."
+                    )
+                }
+                if (outcome.pending != null) {
+                    return ConnectionStatus(
+                        connectionId = connection.id,
+                        isConnected = false,
+                        status = "host_key_unverified",
+                        errorMessage = hostKeyMessage(outcome.pending),
+                        pendingHostKey = outcome.pending
+                    )
+                }
+                jumpTunnel = outcome.tunnel
+            }
+
+            if (jumpTunnel != null) {
+                client.connectVia(jumpTunnel.direct)
+            } else {
+                applySocksProxy(connection, client)
+                client.connect(connection.host, connection.port)
+            }
             coroutineContext.ensureActive()
 
             when (connection.authMethod) {
@@ -364,7 +537,8 @@ class SshConnectionManager private constructor(private val context: Context) {
             }
 
             val newHostKey = verifier.autoAccepted
-            val note = if (newHostKey != null && settings.hostKeyChecking == HostKeyMode.ASK) {
+            val newJumpKey = jumpTunnel != null && settings.hostKeyChecking == HostKeyMode.ASK
+            val note = if ((newHostKey != null || newJumpKey) && settings.hostKeyChecking == HostKeyMode.ASK) {
                 "Host key not trusted yet — you'll be asked to verify it on first Connect."
             } else null
             debugLog(
@@ -414,6 +588,11 @@ class SshConnectionManager private constructor(private val context: Context) {
         } finally {
             runCatching { client.disconnect() }
             runCatching { client.close() }
+            jumpTunnel?.client?.let { jump ->
+                runCatching { jump.disconnect() }
+                runCatching { jump.close() }
+            }
+            proxyCredentials.remove()
         }
     }
 

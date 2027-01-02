@@ -16,6 +16,7 @@ import com.portpilot.app.data.Connection
 import com.portpilot.app.data.ConnectionStatus
 import java.util.UUID
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddConnectionScreen(
     viewModel: AppViewModel,
@@ -59,6 +60,27 @@ fun AddConnectionScreen(
     var terminalFontSize by remember(initialId) { mutableStateOf(initialConnection?.terminalFontSize) }
     var terminalColorScheme by remember(initialId) { mutableStateOf(initialConnection?.terminalColorScheme) }
     var notes by remember(initialId) { mutableStateOf(initialConnection?.notes.orEmpty()) }
+
+    // Network path: optional bastion (jump host) and SOCKS5 proxy.
+    var showNetworkPath by remember(initialId) { mutableStateOf(false) }
+    var jumpHost by remember(initialId) { mutableStateOf(initialConnection?.jumpHost.orEmpty()) }
+    var jumpPort by remember(initialId) {
+        mutableStateOf(if (initialConnection?.jumpHost != null) initialConnection.jumpPort.toString() else "22")
+    }
+    var jumpUsername by remember(initialId) { mutableStateOf(initialConnection?.jumpUsername.orEmpty()) }
+    var jumpAuthMethod by remember(initialId) {
+        mutableStateOf(initialConnection?.jumpAuthMethod ?: Connection.AuthMethod.PASSWORD)
+    }
+    var jumpPassword by remember(initialId) { mutableStateOf("") }
+    var jumpPrivateKey by remember(initialId) { mutableStateOf("") }
+    var jumpKeyPassphrase by remember(initialId) { mutableStateOf("") }
+    var proxyEnabled by remember(initialId) { mutableStateOf(initialConnection?.proxyHost != null) }
+    var proxyHost by remember(initialId) { mutableStateOf(initialConnection?.proxyHost.orEmpty()) }
+    var proxyPort by remember(initialId) {
+        mutableStateOf(if (initialConnection?.proxyHost != null) initialConnection.proxyPort.toString() else "1080")
+    }
+    var proxyUsername by remember(initialId) { mutableStateOf(initialConnection?.proxyUsername.orEmpty()) }
+    var proxyPassword by remember(initialId) { mutableStateOf("") }
 
     val context = LocalContext.current
     val keyFilePicker = rememberLauncherForActivityResult(
@@ -138,6 +160,41 @@ fun AddConnectionScreen(
         else -> null
     }
 
+    val jumpConfigured = jumpHost.isNotBlank()
+    val jumpPortParsed = jumpPort.toIntOrNull() ?: 22
+    val jumpUsernameResolved = jumpUsername.trim().ifBlank { username.trim() }
+    val jumpPasswordResolved = when {
+        jumpPassword.isNotEmpty() -> jumpPassword
+        isEditing && jumpConfigured -> original?.jumpPassword
+        else -> null
+    }
+    val jumpKeyResolved = when {
+        jumpPrivateKey.isNotBlank() -> jumpPrivateKey
+        isEditing && jumpConfigured -> original?.jumpPrivateKey
+        else -> null
+    }
+    val jumpPassphraseResolved = when {
+        jumpAuthMethod != Connection.AuthMethod.SSH_KEY -> null
+        jumpKeyPassphrase.isNotEmpty() -> jumpKeyPassphrase
+        isEditing && jumpConfigured && jumpPrivateKey.isBlank() -> original?.jumpKeyPassphrase
+        else -> null
+    }
+    val jumpMissingCredentials = jumpConfigured && (
+        jumpUsernameResolved.isBlank() ||
+            when (jumpAuthMethod) {
+                Connection.AuthMethod.PASSWORD -> jumpPasswordResolved.isNullOrEmpty()
+                Connection.AuthMethod.SSH_KEY -> jumpKeyResolved.isNullOrEmpty()
+            }
+        )
+    val proxyPortParsed = proxyPort.toIntOrNull()
+    val proxyPasswordResolved = when {
+        proxyPassword.isNotEmpty() -> proxyPassword
+        isEditing && proxyEnabled -> original?.proxyPassword
+        else -> null
+    }
+    val proxyMissingDetails = proxyEnabled &&
+        (proxyHost.isBlank() || proxyPortParsed == null || proxyPortParsed !in 1..65535)
+
     val existingCredentialForCurrentMethod = when (authMethod) {
         Connection.AuthMethod.PASSWORD -> passwordAvailable
         Connection.AuthMethod.SSH_KEY -> keyAvailable
@@ -148,6 +205,7 @@ fun AddConnectionScreen(
         parsingTimeout != null && parsingTimeout in 5..120 &&
         parsingKeepAlive != null && parsingKeepAlive in 0..600 &&
         group.isNotBlank() &&
+        !jumpMissingCredentials && !proxyMissingDetails &&
         when (authMethod) {
             Connection.AuthMethod.PASSWORD -> !resolvedPassword.isNullOrEmpty()
             Connection.AuthMethod.SSH_KEY -> !resolvedKey.isNullOrEmpty() || !resolvedKeyFilePath.isNullOrEmpty()
@@ -305,6 +363,192 @@ fun AddConnectionScreen(
             )
         }
 
+        // Network path: jump host + SOCKS5 proxy (optional)
+        Spacer(modifier = Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = { showNetworkPath = !showNetworkPath }) {
+                Text(
+                    if (showNetworkPath) "Hide jump host / proxy" else
+                        if (jumpConfigured || proxyEnabled) "Jump host / proxy (configured)" else "Jump host / proxy"
+                )
+            }
+        }
+        if (showNetworkPath) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                )
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "Jump host (bastion)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Connect through another SSH server first (like ssh -J).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = jumpHost,
+                            onValueChange = { jumpHost = it },
+                            label = { Text("Jump host") },
+                            singleLine = true,
+                            modifier = Modifier.weight(2f)
+                        )
+                        OutlinedTextField(
+                            value = jumpPort,
+                            onValueChange = { jumpPort = it.filter(Char::isDigit).take(5) },
+                            label = { Text("Port") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = jumpUsername,
+                        onValueChange = { jumpUsername = it },
+                        label = { Text("Jump username (blank = same as host user)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = jumpAuthMethod == Connection.AuthMethod.PASSWORD,
+                            onClick = { jumpAuthMethod = Connection.AuthMethod.PASSWORD },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) { Text("Password") }
+                        SegmentedButton(
+                            selected = jumpAuthMethod == Connection.AuthMethod.SSH_KEY,
+                            onClick = { jumpAuthMethod = Connection.AuthMethod.SSH_KEY },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        ) { Text("SSH Key") }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    when (jumpAuthMethod) {
+                        Connection.AuthMethod.PASSWORD -> OutlinedTextField(
+                            value = jumpPassword,
+                            onValueChange = { jumpPassword = it },
+                            label = { Text("Jump password" + if (isEditing && jumpConfigured) " (blank = keep saved)" else "") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Connection.AuthMethod.SSH_KEY -> Column {
+                            OutlinedTextField(
+                                value = jumpPrivateKey,
+                                onValueChange = { jumpPrivateKey = it },
+                                label = { Text("Jump private key" + if (isEditing && jumpConfigured) " (blank = keep saved)" else "") },
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = jumpKeyPassphrase,
+                                onValueChange = { jumpKeyPassphrase = it },
+                                label = { Text("Jump key passphrase (optional)") },
+                                singleLine = true,
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider()
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "SOCKS5 proxy",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Dial the SSH connection through a SOCKS5 proxy.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Use SOCKS5 proxy",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = proxyEnabled,
+                            onCheckedChange = { proxyEnabled = it }
+                        )
+                    }
+                    if (proxyEnabled) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = proxyHost,
+                                onValueChange = { proxyHost = it },
+                                label = { Text("Proxy host") },
+                                singleLine = true,
+                                modifier = Modifier.weight(2f)
+                            )
+                            OutlinedTextField(
+                                value = proxyPort,
+                                onValueChange = { proxyPort = it.filter(Char::isDigit).take(5) },
+                                label = { Text("Port") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = proxyUsername,
+                            onValueChange = { proxyUsername = it },
+                            label = { Text("Proxy username (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = proxyPassword,
+                            onValueChange = { proxyPassword = it },
+                            label = { Text("Proxy password" + if (isEditing && proxyEnabled) " (blank = keep saved)" else "") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (jumpMissingCredentials || proxyMissingDetails) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = when {
+                                proxyMissingDetails -> "Proxy requires a host and a port between 1 and 65535."
+                                else -> "The jump host needs a username and matching credentials."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+
         // Test connection
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -323,6 +567,17 @@ fun AddConnectionScreen(
                         privateKey = if (authMethod == Connection.AuthMethod.SSH_KEY) resolvedKey else null,
                         keyFilePath = if (authMethod == Connection.AuthMethod.SSH_KEY) resolvedKeyFilePath else null,
                         keyPassphrase = resolvedPassphrase,
+                        jumpHost = jumpHost.trim().ifBlank { null },
+                        jumpPort = if (jumpConfigured) jumpPortParsed else 22,
+                        jumpUsername = if (jumpConfigured) jumpUsernameResolved.trim().ifBlank { null } else null,
+                        jumpAuthMethod = jumpAuthMethod,
+                        jumpPassword = if (jumpConfigured && jumpAuthMethod == Connection.AuthMethod.PASSWORD) jumpPasswordResolved else null,
+                        jumpPrivateKey = if (jumpConfigured && jumpAuthMethod == Connection.AuthMethod.SSH_KEY) jumpKeyResolved else null,
+                        jumpKeyPassphrase = if (jumpConfigured && jumpAuthMethod == Connection.AuthMethod.SSH_KEY) jumpPassphraseResolved else null,
+                        proxyHost = if (proxyEnabled && proxyHost.isNotBlank()) proxyHost.trim() else null,
+                        proxyPort = if (proxyEnabled && proxyPortParsed != null && proxyPortParsed in 1..65535) proxyPortParsed else 0,
+                        proxyUsername = if (proxyEnabled) proxyUsername.trim().ifBlank { null } else null,
+                        proxyPassword = if (proxyEnabled) proxyPasswordResolved else null,
                         connectTimeoutSeconds = parsingTimeout ?: settings.connectTimeoutSeconds,
                         keepAliveSeconds = parsingKeepAlive ?: settings.keepAliveSeconds
                     )
@@ -330,6 +585,7 @@ fun AddConnectionScreen(
                 },
                 enabled = !isTestingConnection && name.isNotBlank() && host.isNotBlank() &&
                     username.isNotBlank() && parsingPort != null && parsingPort in 1..65535 &&
+                    !jumpMissingCredentials && !proxyMissingDetails &&
                     when (authMethod) {
                         Connection.AuthMethod.PASSWORD -> !resolvedPassword.isNullOrEmpty()
                         Connection.AuthMethod.SSH_KEY -> !resolvedKey.isNullOrEmpty() || !resolvedKeyFilePath.isNullOrEmpty()
@@ -414,6 +670,17 @@ fun AddConnectionScreen(
                             createdAt = original?.createdAt ?: System.currentTimeMillis(),
                             connectTimeoutSeconds = parsingTimeout ?: settings.connectTimeoutSeconds,
                             keepAliveSeconds = parsingKeepAlive ?: settings.keepAliveSeconds,
+                            jumpHost = jumpHost.trim().ifBlank { null },
+                            jumpPort = if (jumpConfigured) jumpPortParsed else 22,
+                            jumpUsername = if (jumpConfigured) jumpUsernameResolved.trim().ifBlank { null } else null,
+                            jumpAuthMethod = jumpAuthMethod,
+                            jumpPassword = if (jumpConfigured && jumpAuthMethod == Connection.AuthMethod.PASSWORD) jumpPasswordResolved else null,
+                            jumpPrivateKey = if (jumpConfigured && jumpAuthMethod == Connection.AuthMethod.SSH_KEY) jumpKeyResolved else null,
+                            jumpKeyPassphrase = if (jumpConfigured && jumpAuthMethod == Connection.AuthMethod.SSH_KEY) jumpPassphraseResolved else null,
+                            proxyHost = if (proxyEnabled && proxyHost.isNotBlank()) proxyHost.trim() else null,
+                            proxyPort = if (proxyEnabled && proxyPortParsed != null && proxyPortParsed in 1..65535) proxyPortParsed else 0,
+                            proxyUsername = if (proxyEnabled) proxyUsername.trim().ifBlank { null } else null,
+                            proxyPassword = if (proxyEnabled) proxyPasswordResolved else null,
                             group = group,
                             tags = tags,
                             isFavorite = isFavorite,

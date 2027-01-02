@@ -1,5 +1,18 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.11.0 (build 46) - latest-dev
+
+### Added
+
+- **Jump hosts (bastion) and SOCKS5 proxy support** — the connect engine now dials through another SSH server first (like `ssh -J`) and/or through a SOCKS5 proxy:
+  - New **Jump host / proxy** section in the connection editor (under "Jump host / proxy"): jump host + port + username with **password or SSH key auth** (blank fields keep saved secrets when editing), and an optional **SOCKS5 proxy** with optional username/password.
+  - The jump host has its own host-key verification: on first connect you verify the **jump host's** fingerprint (the trust prompt names it), and changed keys are rejected like direct connections.
+  - **Test Connection** exercises the full path — proxy → jump host → target — so a green test means the whole chain authenticates.
+  - Connection/Test-Connection attempts now log the jump/proxy path to the debug log for diagnosis.
+- Note: one jump level is supported (target → jump); chains of multiple jumps come later. HTTP CONNECT proxies are not supported yet (SOCKS5 only).
+
+---
+
 ## Port Pilot v1.10.3 (build 45) - latest-dev
 
 ### Fixed

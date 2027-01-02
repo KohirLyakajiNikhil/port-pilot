@@ -5,7 +5,7 @@ A modern, privacy-first Android SSH client built with Kotlin and Jetpack Compose
 **Latest dev build (signed release APK):** [Download app-release.apk](https://github.com/KohirLyakajiNikhil/port-pilot/releases/download/latest-dev/app-release.apk)  
 **Release history:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · **Privacy policy:** [docs/privacy-policy.md](docs/privacy-policy.md)
 
-_Documented for v1.10.0 (build 42)._
+_Documented for v1.11.0 (build 46)._
 
 ## Features
 
@@ -13,6 +13,7 @@ _Documented for v1.10.0 (build 42)._
 - Save SSH hosts with password or SSH key authentication (paste an OpenSSH private key, pick a key file, use a generated/saved key, or import a PuTTY `.ppk`), optional key passphrase, configurable connect timeout and keep-alive.
 - **Quick Connect** dialog (`user@host:port`) saves and connects in one step, and **host search** filters by name, host, user, group or tag.
 - Organize hosts with groups, tags and favorites; add free-form notes, a startup command, and per-connection terminal font size / color scheme overrides.
+- **Jump hosts (bastion) & SOCKS5 proxy** — connect through another SSH server first (like `ssh -J`) and/or dial through a SOCKS5 proxy (optional auth). The jump host has its own host-key verification, and Test Connection exercises the whole chain (proxy → jump → target).
 - **Test Connection** validates host/credentials before saving — accepts an unknown host key for that test only (reports that the first real Connect will ask to verify it), flags changed keys, and shows the actual failure reason instead of a generic error.
 - Immediate **Connecting… / Reconnecting…** states on host cards with a spinner and **Cancel**, plus inline failure reasons when an attempt fails.
 - **Auto-reconnect** with configurable attempts/delay when an active session drops.
@@ -77,8 +78,8 @@ _Documented for v1.10.0 (build 42)._
 - **Debug log** and **Clear all data** behavior as described above. Port Pilot ships no AI features by design; the former dormant AI scaffolding has been removed from the codebase.
 
 ### Known limitations
-- **Jump hosts / proxies** — the connection model has fields for them, but the connect engine does not use them yet, so they are intentionally absent from the UI. Engine support (sshj socket-factory / bastion channel) is planned for a future cycle; see [docs/mosh-feasibility.md](docs/mosh-feasibility.md) for related research.
-- **Mosh** — not supported (research: [docs/mosh-feasibility.md](docs/mosh-feasibility.md)). Auto-reconnect + keep-alive mitigate but do not replace it.
+- **One jump level** — a target reached through a single bastion is supported; chains of multiple jumps are not (yet). HTTP CONNECT proxies are not supported (SOCKS5 only).
+- **Mosh** — not supported yet; the Phase 0 cross-build spike lives in `scripts/build-mosh-android.sh` + `.github/workflows/mosh-spike.yml` (research: [docs/mosh-feasibility.md](docs/mosh-feasibility.md)). Auto-reconnect + keep-alive mitigate but do not replace it.
 
 ## Tech stack
 
@@ -216,7 +217,7 @@ Download the latest build (phone-friendly):
 
 ## Usage tips
 
-- **Add a host** with **+** on the Hosts tab, or tap **Quick** for a one-step `user@host:port` connection. Tap **Connect** — the card immediately shows **Connecting…** with a spinner and **Cancel** while the attempt runs. Edit/delete icons are on each host card; **Test Connection** is on the add/edit form.
+- **Add a host** with **+** on the Hosts tab, or tap **Quick** for a one-step `user@host:port` connection. For bastions, open **Jump host / proxy** on the form: fill the jump server (password or key), and optionally a SOCKS5 proxy — Test Connection validates the full chain. Tap **Connect** — the card immediately shows **Connecting…** with a spinner and **Cancel** while the attempt runs. Edit/delete icons are on each host card; **Test Connection** is on the add/edit form.
 - **First connect** to a server prompts you to verify its SHA-256 host-key fingerprint; a changed key is rejected until you explicitly replace it. Manage trusted keys in Settings → SSH → Known Hosts.
 - **Terminal:** close a tab with its **×**; use **A−/A+** for font size, **Keys/Hide keys** for the extra-keys toolbar, **SNIP** for snippets, **HIST** for command history, the keyboard icon to bring back the keyboard, the split icon for split-screen, the search icon for scrollback search, and **⋮** to save/share the transcript. The bottom-left indicator shows Connecting…, Reconnecting…, Starting shell…, the active TERM type, or the failure reason.
 - **Files (SFTP):** choose the server from the **Server** dropdown at the top. Select files/folders to reveal batch actions (Download, Copy to…, Rename, Delete). Use the toolbar icons for Home, Refresh, Parent, Upload files, Upload folder and New folder. Downloading writes to public `Downloads/` via MediaStore.

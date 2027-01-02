@@ -1,0 +1,45 @@
+name: Mosh Phase 0 spike (Android cross-build)
+
+# Kill/continue gate for Mosh support: proves we can NDK-cross-compile the
+# mosh-client binary for aarch64. Manual trigger only; does not touch the app
+# build or the latest-dev release. See docs/mosh-feasibility.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-mosh-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake libtool pkg-config protobuf-compiler cmake curl file
+
+      - name: Show NDK
+        run: echo "NDK=$ANDROID_NDK_LATEST_HOME"
+
+      - name: Build mosh-client (aarch64)
+        run: |
+          chmod +x scripts/build-mosh-android.sh
+          ANDROID_NDK="$ANDROID_NDK_LATEST_HOME" ./scripts/build-mosh-android.sh
+
+      - name: Smoke checks
+        run: |
+          file build/mosh-android/out/mosh-client
+          test "$(stat -c%s build/mosh-android/out/mosh-client)" -gt 100000 \
+            || { echo "mosh-client suspiciously small"; exit 1; }
+
+      - name: Upload mosh-client artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mosh-client-aarch64
+          path: build/mosh-android/out/mosh-client
+          if-no-files-found: error
