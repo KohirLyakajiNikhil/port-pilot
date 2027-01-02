@@ -31,7 +31,7 @@ fun DockerScreen(
 
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text(
-            text = "Docker / Kubernetes",
+            text = "Docker",
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface
         )

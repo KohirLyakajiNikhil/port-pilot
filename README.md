@@ -5,7 +5,7 @@ A modern, privacy-first Android SSH client built with Kotlin and Jetpack Compose
 **Latest dev build (signed release APK):** [Download app-release.apk](https://github.com/KohirLyakajiNikhil/port-pilot/releases/download/latest-dev/app-release.apk)  
 **Release history:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · **Privacy policy:** [docs/privacy-policy.md](docs/privacy-policy.md)
 
-_Documented for v1.9.13 (build 41)._
+_Documented for v1.10.0 (build 42)._
 
 ## Features
 
@@ -30,6 +30,7 @@ _Documented for v1.9.13 (build 41)._
 - 8 terminal color schemes (Classic Black, Midnight Blue, Dracula, Solarized Dark/Light, Monokai, Nord, Paper White); theme (System/Light/Dark), font size and pinch-to-zoom; optional keep-screen-on.
 - **Split-screen** terminal view, tappable URLs/`www.` links (Open / Copy confirmation), copy/paste (bracketed-paste aware), clear and jump-to-latest-output.
 - **Snippets (SNIP)** with `{{variable}}` prompts — inserts the command at the prompt without executing it. **Command history (HIST)** remembers recent commands (searchable, one-tap insert, clear; capped at 200).
+- **Local command suggestions** — while typing, matching commands from your history and snippets appear above the keyboard; tap to complete the line (the remainder is sent to the shell, nothing executes on its own). Fully on-device rule matching — no AI, no network. Hidden inside full-screen apps (vim/htop) and toggleable in Settings → Appearance.
 - **Save or share terminal transcript** as a `.txt` file, and view the current session's user@host:port in the header.
 
 ### Sessions, notifications & SFTP
@@ -56,6 +57,7 @@ _Documented for v1.9.13 (build 41)._
 ### SSH keys & security
 - **SSH Keys** manager (Settings → SSH → SSH Keys): generate Ed25519 key pairs entirely on-device (optional passphrase, real OpenSSH format), view fingerprints, copy the public key for `authorized_keys`, export the private key as `.pem` behind a warning, and delete keys. Private keys/passphrases are encrypted at rest.
 - **Known Hosts** manager with remove/clear actions.
+- **Session Lock** (Settings → Security): require the device screen lock (biometrics or PIN/pattern/password) when returning to the app after it has been backgrounded — immediately or after 30 s / 1 m / 5 m. Port Pilot never stores its own password; active SSH sessions keep running in the background while locked.
 - Host key checking modes: Ask on first connect, Always accept, Always reject; choose default TERM (`xterm-256color`, `xterm`, `vt100`, `ansi`).
 - Redacted debug/troubleshooting log at `Documents/portpilot-debug.log` (toggle in Settings → Data & Storage, 2 MB cap, direct-file → MediaStore Documents → app-external fallback). Connection/Test Connection results and uncaught main-thread crash stacks are written there before exit.
 
@@ -67,13 +69,16 @@ _Documented for v1.9.13 (build 41)._
 - **Connection Defaults:** connect timeout (5–120 s), keep-alive interval (0–600 s), auto-reconnect, notify when commands finish.
 - **SSH:** host key mode, default TERM, Known Hosts, SSH Keys.
 - **Tools:** Command Library, Port Forwarding & Tunnels, Multi-Server Execution.
-- **Data & Storage:** export connections, import connections, import OpenSSH config, clear all data, troubleshooting log toggle.
+- **Data & Storage:** export connections, import connections, import OpenSSH config, **encrypted backup & restore** (password-protected `.portpilot` file containing hosts with stored credentials and snippets), clear all data, troubleshooting log toggle.
+- **Security:** Session Lock settings (enable, prefer biometrics, auto-lock delay).
+- **Tools** also opens the **Docker** screen (containers/images on the connected server: start/stop/remove).
 - **About:** version/build, GitHub feedback link, open-source licenses.
-- **Android cloud backup** is enabled (`allowBackup=true`), so the host list/settings can return after reinstall via Google device backup; because Android Keystore keys are device-bound, saved passwords/keys must be re-entered after a reinstall (export credentials for full backup).
-- **Debug log** and **Clear all data** behavior as described above. AI scaffolding (`AiService.kt`, `AiConfigurationRepository.kt`, `AiConfiguration.kt`) is dormant and not exposed.
+- **Android cloud backup** is enabled (`allowBackup=true`), so the host list/settings can return after reinstall via Google device backup; because Android Keystore keys are device-bound, saved passwords/keys must be re-entered after a reinstall (use the encrypted backup or JSON export for manual moves).
+- **Debug log** and **Clear all data** behavior as described above. Port Pilot ships no AI features by design; the former dormant AI scaffolding has been removed from the codebase.
 
-### Not currently wired into navigation
-These screens/modules exist in the source tree but are not reachable from the current UI and should not be considered shipped features yet: `DockerScreen.kt` (Docker/Kubernetes), `LockScreen.kt` (Session Lock), `BackupScreen.kt` (Secure Backup UI), and alert-rule plumbing (`AlertRule` / `checkAlerts`). Treat them as work-in-progress scaffolding.
+### Known limitations
+- **Jump hosts / proxies** — the connection model has fields for them, but the connect engine does not use them yet, so they are intentionally absent from the UI. Engine support (sshj socket-factory / bastion channel) is planned for a future cycle; see [docs/mosh-feasibility.md](docs/mosh-feasibility.md) for related research.
+- **Mosh** — not supported (research: [docs/mosh-feasibility.md](docs/mosh-feasibility.md)). Auto-reconnect + keep-alive mitigate but do not replace it.
 
 ## Tech stack
 
@@ -112,8 +117,7 @@ app/src/main/java/com/portpilot/app/
 │   ├── CredentialCipher.kt          # Android Keystore AES-256-GCM encryption (injectable key source for JVM tests)
 │   ├── HostKeyRepository.kt         # Trusted host keys
 │   ├── SshKeyRepository.kt          # Generated/saved SSH keys
-│   ├── CommandHistoryRepository.kt  # Terminal command history (capped)
-│   └── AiConfiguration.kt           # Dormant AI config model
+│   └── CommandHistoryRepository.kt  # Terminal command history (capped)
 ├── service/
 │   ├── SshConnectionManager.kt      # sshj sessions, connect/test, PTY shell, stats, SFTP, tunnels, host-key verifier
 │   ├── SshService.kt                # Foreground service; notification tracks real session count / Disconnect all
@@ -121,14 +125,13 @@ app/src/main/java/com/portpilot/app/
 │   ├── SshKeyGenerator.kt           # On-device Ed25519 key generation (OpenSSH format)
 │   ├── HostKeyVerifier.kt           # Host key fingerprinting + verification modes
 │   ├── FavoritesWidgetProvider.kt   # Home-screen widget (RemoteViews)
-│   ├── BiometricAuthenticator.kt    # Biometric helper (used by unwired Lock screen)
-│   ├── AiConfigurationRepository.kt # Dormant
-│   └── AiService.kt                 # Dormant
+│   └── BiometricAuthenticator.kt    # Biometric prompt + device-credential fallback
 ├── terminal/
 │   ├── TerminalScreen.kt            # Terminal UI: tabs, display, input, toolbar, search, snippets/history dialogs, status row
 │   ├── TerminalModel.kt             # Screen/scrollback buffer, ANSI/VT parser, resize, transcript
 │   ├── TerminalSchemes.kt           # 8 color schemes + palette mapping
 │   ├── TerminalPrompt.kt            # Prompt/command extraction for history
+│   ├── TerminalSuggestions.kt       # Local, rule-based command suggestions (history + snippets)
 │   └── TerminalLinks.kt             # URL detection in output
 ├── ui/
 │   ├── AppRoot.kt                   # Scaffold, top bar, bottom nav, Hosts screen, host-key dialog, Quick Connect, widget handling
@@ -142,9 +145,9 @@ app/src/main/java/com/portpilot/app/
 │   ├── TunnelScreen.kt              # Tunnel form/list UI
 │   ├── Theme.kt                     # Material 3 light/dark color schemes
 │   ├── SftpPaths.kt                 # Remote path helpers
-│   ├── DockerScreen.kt              # Unwired Docker/K8s screen
-│   ├── LockScreen.kt                # Unwired session lock screen
-│   └── BackupScreen.kt              # Unwired backup screen
+│   ├── DockerScreen.kt              # Docker containers/images on the connected server
+│   ├── LockScreen.kt                # Session Lock settings + full-screen unlock overlay
+│   └── BackupScreen.kt              # Encrypted backup create/restore
 └── util/
     ├── DebugFileLog.kt              # Thread-safe troubleshooting log with fallbacks + 2 MB cap
     ├── CommandNotifier.kt           # "Command finished" notifications
@@ -152,7 +155,7 @@ app/src/main/java/com/portpilot/app/
     ├── LogHelper.kt                 # Speech-bubble style debug log helper
     └── SshConfigParser.kt           # OpenSSH config parser
 
-app/src/test/java/com/portpilot/app/   # 149 unit tests: ANSI parser, terminal model/session/search/links/schemes/prompt,
+app/src/test/java/com/portpilot/app/   # 155 unit tests: ANSI parser, terminal model/session/search/links/schemes/prompt/suggestions,
                                        # SFTP paths, credential cipher, SSH key generation/format, connection import merge, SSH interop, config parser
 ```
 
@@ -220,5 +223,8 @@ Download the latest build (phone-friendly):
 - **Monitor:** pick a connected host in the **Server** dropdown, toggle **Auto** refresh, tap **Refresh**, and switch the history chart between CPU, RAM and Disk. Each host has its own cached history.
 - **Tunnels:** configure Local (`ssh -L`), Remote (`ssh -R`) or SOCKS5 (`ssh -D`) in Settings → Tools → Port Forwarding & Tunnels while connected. Local/SOCKS ports bind on the phone's `127.0.0.1`, so only apps on the device can reach them.
 - **Multi-server:** Settings → Tools → Multi-Server Execution lets you run one command on several hosts concurrently, inspect each host's result, and clear history. If a transfer or command fails, the actual server error is shown.
+- **Docker:** Settings → Tools → Docker (with a connected server) lists containers and images; start/stop/remove with one tap. If Docker isn't installed on the server you'll see the command's error.
+- **Backup & restore:** Settings → Data & Storage → Encrypted backup. Pick a strong password — the file is useless without it. Restoring replaces all hosts and snippets; credentials encrypted with the original phone's key must be re-entered on a new device.
+- **Session Lock:** Settings → Security → Session Lock. The next time the app comes back from the background after your chosen delay, a full-screen unlock gate asks for your fingerprint (or device PIN).
 - **Home-screen widget:** add the **Port Pilot Favorites** widget and favorite hosts in the connection editor; tap a favorite on the widget to connect or open its terminal.
 - **Debugging:** if something goes wrong, open `Documents/portpilot-debug.log` on the phone (toggle in Settings → Data & Storage). It includes the `=== session start: v<version> (build <n>) ... ===` stamp and any uncaught main-thread crash stack trace.

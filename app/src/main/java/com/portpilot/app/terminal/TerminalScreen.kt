@@ -117,8 +117,15 @@ fun TerminalScreen(
     val connectionErrors by viewModel.connectionErrors.collectAsState()
     val selectedConnection by viewModel.selectedConnection.collectAsState()
     val settings by viewModel.settings.collectAsState()
+    val commandHistoryEntries by viewModel.commandHistory.collectAsState()
+    val snippetList by viewModel.snippets.collectAsState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+
+    // Tail of the invisible input buffer, kept in a plain state so suggestion
+    // matching recomposes as the user types. The authoritative buffer lives
+    // with the BasicTextField below.
+    var inputBufferHint by remember { mutableStateOf("") }
 
     val fallbackModel = remember { TerminalModel(rows = TERMINAL_ROWS, cols = TERMINAL_COLS) }
     val noSessionStarted = remember { MutableStateFlow(false) }
@@ -150,6 +157,21 @@ fun TerminalScreen(
         null
     }
     val shellStarting = session != null && sessionConnected && !shellStarted
+
+    // Local, rule-based command suggestions from history + snippets. Hidden in
+    // full-screen apps (alternate screen: vim, htop, less…) so it can never
+    // interfere with them; disable entirely in Settings → Appearance.
+    val suggestions = if (settings.terminalSuggestions && shellStarted && sessionConnected &&
+        !model.alternateScreen
+    ) {
+        TerminalSuggestions.suggest(
+            current = inputBufferHint,
+            history = commandHistoryEntries.map { it.command },
+            snippets = snippetList.map { it.command }
+        )
+    } else {
+        emptyList()
+    }
 
     fun fontSizeFor(setting: String): Float = when (setting) {
         "Small" -> 12f
@@ -745,11 +767,47 @@ fun TerminalScreen(
             // typing (that desyncs IMEs); its head is trimmed occasionally to
             // bound memory, which is invisible to the delta computation.
             var inputBuffer by remember(session?.connectionId) { mutableStateOf("") }
+            Column(
+                modifier = Modifier.align(Alignment.BottomStart)
+            ) {
+            if (suggestions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    suggestions.forEach { suggestion ->
+                        TextButton(
+                            onClick = {
+                                if (shellStarted && session != null && sessionConnected) {
+                                    sendInput(suggestion.insert)
+                                    inputBuffer += suggestion.insert
+                                    inputBufferHint = inputBuffer
+                                    focusRequester.requestFocus()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(
+                                text = suggestion.display,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
             BasicTextField(
                 value = inputBuffer,
                 onValueChange = { new ->
                     if (!shellStarted || session == null) {
                         inputBuffer = new
+                        inputBufferHint = new
                         return@BasicTextField
                     }
                     val delta = computeInputDelta(inputBuffer, new)
@@ -760,6 +818,7 @@ fun TerminalScreen(
                     // Trim the invisible head once it grows; only the tail is
                     // needed for diffing the next edit (users edit at the end).
                     inputBuffer = if (new.length > 300) new.takeLast(100) else new
+                    inputBufferHint = inputBuffer
                 },
                 textStyle = TextStyle(
                     fontFamily = FontFamily.Monospace,
@@ -775,7 +834,6 @@ fun TerminalScreen(
                 ),
                 modifier = Modifier
                     .size(1.dp)
-                    .align(Alignment.BottomStart)
                     .focusRequester(focusRequester)
                     .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -823,6 +881,7 @@ fun TerminalScreen(
                     },
                 enabled = shellStarted
             )
+            }
 
             // ---- Scrollback search bar (overlay, does not shift the grid) ----
             if (showSearch && session != null) {

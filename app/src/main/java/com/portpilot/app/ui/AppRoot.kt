@@ -11,12 +11,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
@@ -44,6 +47,31 @@ fun AppRoot() {
     val connectingIds by viewModel.connectingIds.collectAsState()
     val reconnectingIds by viewModel.reconnectingIds.collectAsState()
     val connectionErrors by viewModel.connectionErrors.collectAsState()
+    val appSettings by viewModel.settings.collectAsState()
+
+    // Session Lock: when enabled, require device-screen/biometric unlock after
+    // the app has been backgrounded for the configured delay.
+    var sessionLocked by rememberSaveable { mutableStateOf(false) }
+    var lastBackgroundedAt by remember { mutableStateOf(0L) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, appSettings.sessionLockEnabled, appSettings.sessionLockSeconds) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> lastBackgroundedAt = System.currentTimeMillis()
+                Lifecycle.Event.ON_START -> {
+                    if (appSettings.sessionLockEnabled && lastBackgroundedAt > 0) {
+                        val awayMs = System.currentTimeMillis() - lastBackgroundedAt
+                        if (awayMs >= appSettings.sessionLockSeconds * 1000L) {
+                            sessionLocked = true
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -84,6 +112,7 @@ fun AppRoot() {
 
     BackHandler(enabled = editorOpen) { closeEditor() }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
             PortPilotTopBar(
@@ -93,7 +122,7 @@ fun AppRoot() {
                     AppScreen.Stats -> "Monitor"
                     AppScreen.SFTP -> "Files"
                     AppScreen.Settings -> "Settings"
-                    AppScreen.Docker -> "Docker / K8s"
+                    AppScreen.Docker -> "Docker"
                     AppScreen.Lock -> "Session Lock"
                     AppScreen.Backup -> "Backup"
                 },
@@ -198,6 +227,9 @@ fun AppRoot() {
 
                 AppScreen.Settings -> SettingsScreen(
                     viewModel = viewModel,
+                    onOpenSessionLock = { selectedScreen = AppScreen.Lock },
+                    onOpenBackup = { selectedScreen = AppScreen.Backup },
+                    onOpenDocker = { selectedScreen = AppScreen.Docker },
                     modifier = Modifier
                 )
 
@@ -206,7 +238,7 @@ fun AppRoot() {
                     modifier = Modifier
                 )
 
-                AppScreen.Lock -> LockScreen(
+                AppScreen.Lock -> SessionLockSettingsScreen(
                     viewModel = viewModel,
                     modifier = Modifier
                 )
@@ -220,12 +252,20 @@ fun AppRoot() {
         }
     }
 
-    pendingHostKey?.let { pending ->
+    if (!sessionLocked) pendingHostKey?.let { pending ->
         HostKeyDialog(
             pending = pending,
             onTrust = { viewModel.trustPendingHostKey() },
             onDismiss = { viewModel.dismissPendingHostKey() }
         )
+    }
+
+    if (sessionLocked) {
+        SessionLockOverlay(
+            viewModel = viewModel,
+            onUnlocked = { sessionLocked = false }
+        )
+    }
     }
 
     if (showQuickConnect) {

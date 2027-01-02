@@ -1,5 +1,25 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.10.0 (build 42) - latest-dev
+
+### Added
+
+- **Session Lock** — Settings → Security → Session Lock: require your device screen lock (biometrics or PIN/pattern/password) when returning to the app after it has been backgrounded (immediately, or after 30 s / 1 m / 5 m). Port Pilot never stores its own password; active SSH sessions keep running in the background while locked. Full-screen unlock gate with biometric prompt and screen-lock fallback.
+- **Encrypted backup & restore** — Settings → Data & Storage → Encrypted backup: create a password-protected `.portpilot` backup of hosts (with stored credentials) and snippets via the system file picker, and restore it (replaces current hosts/snippets). The backup password protects the file; device-bound Keystore encryption means credentials must be re-entered after restoring on another phone.
+- **Local command suggestions in the terminal** — while typing, matching commands from your own history and snippets appear above the keyboard; tap one to complete the line (the remainder is sent to the shell, nothing executes on its own). Fully on-device rule matching — no AI, no network. Hidden inside full-screen apps (vim/htop) and toggleable in Settings → Appearance → Command suggestions.
+- **Docker management screen is now reachable** — Settings → Tools → Docker lists containers and images on the connected server with start/stop/remove actions.
+
+### Removed
+
+- **Dormant AI scaffolding deleted** (AiService, AiConfiguration, AI backup/restore plumbing) — Port Pilot has no AI features by design; nothing changes for users except a cleaner, slightly smaller app.
+- **Unwired alert-rule plumbing removed** — the dead AlertRule/Alert backend (never reachable from the UI) is gone; the existing command-finished notifications are unaffected.
+
+### Fixed
+
+- Jump-host/proxy note: connection-model fields exist but the connect engine does not use them yet; they stay out of the UI until the engine support ships (planned next cycle).
+
+---
+
 ## Port Pilot v1.9.13 (build 41) - latest-dev
 
 ### Added

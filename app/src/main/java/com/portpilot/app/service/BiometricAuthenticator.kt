@@ -14,9 +14,9 @@ import kotlinx.coroutines.withContext
 /**
  * Wraps androidx.biometric.BiometricPrompt for session unlock.
  *
- * Requires the androidx.biometric:biometric dependency. On devices running
- * API < 28 or without biometric hardware, [isAvailable] returns false and
- * callers should fall back to PIN-based unlock.
+ * On devices running API < 28 or without biometric hardware, [isAvailable]
+ * returns false and callers should fall back to the device screen lock via
+ * [KeyguardManager.createConfirmDeviceCredentialIntent].
  */
 class BiometricAuthenticator private constructor(private val context: Context) {
 
@@ -42,18 +42,36 @@ class BiometricAuthenticator private constructor(private val context: Context) {
                 || pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_IRIS)
         }
 
+    /** True when the user has a secure screen lock (PIN/pattern/password). */
+    val isDeviceSecure: Boolean
+        get() {
+            val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            return keyguard.isDeviceSecure
+        }
+
+    /**
+     * Builds the system intent that asks for the device screen lock
+     * (PIN / pattern / password). Returns null when no screen lock is set.
+     */
+    fun createDeviceCredentialIntent(): android.content.Intent? {
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (!keyguard.isDeviceSecure) return null
+        @Suppress("DEPRECATION")
+        return keyguard.createConfirmDeviceCredentialIntent(
+            "Unlock Port Pilot",
+            "Confirm your screen lock to continue"
+        )
+    }
+
     /**
      * Authenticates the user with biometrics. Returns true on success, false on
-     * cancellation or failure. Throws IllegalStateException if biometrics are not available.
+     * cancellation or failure. Requires a [FragmentActivity] (MainActivity is one).
      */
-    suspend fun authenticate(): Boolean {
+    suspend fun authenticate(activity: FragmentActivity): Boolean {
         if (!isAvailable) return false
 
         return withContext(Dispatchers.Main) {
             val deferred = CompletableDeferred<Boolean>()
-            val activity = context as? FragmentActivity
-                ?: throw IllegalStateException("BiometricAuthenticator requires a FragmentActivity activity")
-
             val executor = java.util.concurrent.Executor { command ->
                 Handler(Looper.getMainLooper()).post(command)
             }
@@ -67,12 +85,12 @@ class BiometricAuthenticator private constructor(private val context: Context) {
                 }
 
                 override fun onAuthenticationFailed() {
-                    try { deferred.complete(false) } catch (_: IllegalStateException) {}
+                    // A single failed attempt is not final — keep waiting for retry/success.
                 }
             }
 
             val prompt = BiometricPrompt(activity, executor, callback)
-            val promptInfo = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
                 .setTitle("Unlock Port Pilot")
                 .setSubtitle("Use biometric authentication to unlock your session")
                 .setNegativeButtonText("Cancel")

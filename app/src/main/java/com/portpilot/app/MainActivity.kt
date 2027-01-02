@@ -3,7 +3,7 @@ package com.portpilot.app
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -13,7 +13,7 @@ import com.portpilot.app.ui.AppRoot
 import com.portpilot.app.ui.PortPilotTheme
 import com.portpilot.app.util.DebugFileLog
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Catch uncaught exceptions from background threads (e.g. port forwarding threads)

@@ -48,6 +48,9 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     viewModel: AppViewModel,
+    onOpenSessionLock: () -> Unit = {},
+    onOpenBackup: () -> Unit = {},
+    onOpenDocker: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val settings by viewModel.settings.collectAsState()
@@ -206,6 +209,31 @@ fun SettingsScreen(
                         checked = settings.keepScreenOn,
                         onCheckedChange = { checked ->
                             viewModel.saveSettings(settings.copy(keepScreenOn = checked))
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Command suggestions",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "While typing, suggest matching commands from your history and snippets (fully local, tap to complete)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.terminalSuggestions,
+                        onCheckedChange = { checked ->
+                            viewModel.saveSettings(settings.copy(terminalSuggestions = checked))
                         }
                     )
                 }
@@ -419,6 +447,29 @@ fun SettingsScreen(
                     MultiServerSettingsPage(viewModel = viewModel)
                     Spacer(modifier = Modifier.height(8.dp))
                 }
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsSectionButton(
+                    icon = painterResource(R.drawable.ic_dns),
+                    title = "Docker",
+                    subtitle = "Manage containers and images on the connected server",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    isExpanded = false,
+                    onClick = onOpenDocker
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // ===== Security =====
+            SettingsSection(title = "Security") {
+                SettingsSectionButton(
+                    icon = painterResource(R.drawable.ic_lock),
+                    title = "Session Lock",
+                    subtitle = "Lock the app with your device screen lock or biometrics",
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    isExpanded = false,
+                    onClick = onOpenSessionLock
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -450,6 +501,13 @@ fun SettingsScreen(
                             toast("No file picker available")
                         }
                     }
+                )
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_insert_drive_file),
+                    title = "Encrypted backup",
+                    subtitle = "Password-protected backup of hosts and snippets",
+                    onClick = onOpenBackup
                 )
                 Divider(modifier = Modifier.padding(vertical = 4.dp))
                 SettingsRow(
@@ -2135,8 +2193,8 @@ private fun ClearDataDialog(
         title = { Text("Clear all data?") },
         text = {
             Text(
-                "This removes all saved connections, host keys, snippets, alerts, AI configuration, " +
-                    "and resets settings. This cannot be undone."
+                "This removes all saved connections, host keys, snippets and settings, " +
+                    "and clears cached data. This cannot be undone."
             )
         },
         confirmButton = {
@@ -2292,7 +2350,7 @@ private fun SettingsRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingDropdown(
+internal fun SettingDropdown(
     label: String,
     value: String,
     items: List<String>,

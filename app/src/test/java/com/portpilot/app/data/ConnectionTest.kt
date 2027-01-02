@@ -119,17 +119,6 @@ class ConnectionTest {
     }
 
     @Test
-    fun `backupResult sealed class subtypes`() {
-        val success: BackupResult = BackupResult.Success("Backup created")
-        val error: BackupResult = BackupResult.Error("Failed")
-        val inProgress: BackupResult = BackupResult.InProgress
-
-        assertEquals("Backup created", (success as BackupResult.Success).message)
-        assertEquals("Failed", (error as BackupResult.Error).message)
-        assertEquals(BackupResult.InProgress, inProgress)
-    }
-
-    @Test
     fun `sftpFile equality and defaults`() {
         val file = SftpFile(
             name = "test.txt",

@@ -1,342 +1,308 @@
 package com.portpilot.app.ui
 
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.dp
-import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
-import com.portpilot.app.data.BackupRecord
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import android.widget.Toast
+import com.portpilot.app.AppViewModel
+import com.portpilot.app.data.ConnectionRepository
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Password-protected backup of hosts (including credentials as stored) and
+ * snippets as a single `.portpilot` file via the system file picker.
+ *
+ * Secrets are encrypted inside the payload with this device's Android
+ * Keystore key, so restoring on another phone brings back host details and
+ * snippets, but passwords/keys must be re-entered there (the backup password
+ * itself protects the file at rest and is verified on restore).
+ */
 @Composable
 fun BackupScreen(
     viewModel: AppViewModel,
     modifier: Modifier = Modifier
 ) {
-    val backups by viewModel.backupRecords.collectAsState()
-    var showBackupDialog by remember { mutableStateOf(false) }
-    var showRestoreDialog by remember { mutableStateOf(false) }
-    var restoreTarget by remember { mutableStateOf<BackupRecord?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
-    Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
+    var backupPassword by remember { mutableStateOf("") }
+    var backupPasswordVisible by remember { mutableStateOf(false) }
+    var backupConfirm by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+
+    var pendingRestorePayload by remember { mutableStateOf<String?>(null) }
+    var restorePassword by remember { mutableStateOf("") }
+    var restorePasswordVisible by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    fun toast(text: String) =
+        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    val createLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            creating = true
+            message = null
+            val result = runCatching {
+                val payload = ConnectionRepository.exportEncryptedBackup(backupPassword)
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(payload.toByteArray(Charsets.UTF_8))
+                } ?: error("Could not open the selected file")
+            }
+            creating = false
+            if (result.isSuccess) {
+                toast("Encrypted backup saved")
+            } else {
+                message = "Backup failed: ${result.exceptionOrNull()?.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    val restorePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (text.isNullOrBlank()) {
+                toast("Could not read the selected backup file")
+            } else {
+                restorePassword = ""
+                pendingRestorePayload = text
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp)
+    ) {
         Text(
-            text = "Secure Backup",
-            style = MaterialTheme.typography.headlineMedium,
+            text = "Encrypted Backup",
+            style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface
         )
-        Spacer(modifier = Modifier.height(24.dp))
+        Text(
+            text = "Create a password-protected backup of your hosts (with stored credentials) and snippets, or restore one.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(20.dp))
 
-        // Backup section
+        // ---- Create backup ----
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+            Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Backup",
+                    text = "Create backup",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Auto Backup",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.width(100.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = false,
-                        onCheckedChange = { },
-                        colors = SwitchDefaults.colors(
-                            uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Encrypt Backup",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.width(100.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = true,
-                        onCheckedChange = { },
-                        colors = SwitchDefaults.colors(
-                            uncheckedTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Backup Password",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.width(100.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedTextField(
-                        value = "",
-                        onValueChange = { },
-                        label = { Text("Encryption Password") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Button(
-                    onClick = { showBackupDialog = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                ) {
-                    Text("Create Backup Now")
-                }
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = backupPassword,
+                    onValueChange = { backupPassword = it },
+                    label = { Text("Backup password") },
+                    singleLine = true,
+                    visualTransformation = if (backupPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { backupPasswordVisible = !backupPasswordVisible }) {
+                            Icon(
+                                painter = painterResource(
+                                    if (backupPasswordVisible) R.drawable.ic_visibility_off else R.drawable.ic_visibility
+                                ),
+                                contentDescription = if (backupPasswordVisible) "Hide password" else "Show password"
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = backupConfirm,
+                    onValueChange = { backupConfirm = it },
+                    label = { Text("Confirm password") },
+                    singleLine = true,
+                    isError = backupConfirm.isNotEmpty() && backupConfirm != backupPassword,
+                    supportingText = {
+                        if (backupConfirm.isNotEmpty() && backupConfirm != backupPassword) {
+                            Text("Passwords do not match")
+                        }
+                    },
+                    visualTransformation = if (backupPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
                 Button(
                     onClick = {
-                        showBackupDialog = true
+                        val fileName = "port_pilot_backup_" +
+                            SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) +
+                            ".portpilot"
+                        createLauncher.launch(fileName)
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
+                    enabled = !creating && backupPassword.isNotEmpty() && backupPassword == backupConfirm,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Export Connections Only")
+                    if (creating) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Create backup now")
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Stored passwords and keys stay encrypted with this phone's security key. " +
+                        "Restoring on another device brings back host details and snippets, and you re-enter credentials there.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
-        Spacer(modifier = Modifier.height(24.dp))
 
-        // Restore section
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // ---- Restore ----
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+            Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Restore from Backup",
+                    text = "Restore from backup",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Button(
-                    onClick = { showRestoreDialog = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Restoring replaces all current hosts and snippets with the backup contents.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { restorePickerLauncher.launch(arrayOf("*/*")) },
+                    enabled = !restoring,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Import Backup File")
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    text = "Saved Backups",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                if (backups.isEmpty()) {
-                    Text(
-                        text = "No backups found",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(backups) { backup ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surface
-                                ),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = backup.id,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Spacer(modifier = Modifier.weight(1f))
-                                        Text(
-                                            text = formatTimestamp(backup.timestamp),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Text(
-                                        text = "Size: ${formatSize(backup.fileSize)} | Encrypted: ${backup.encrypted}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Button(
-                                            onClick = {
-                                                restoreTarget = backup
-                                                showRestoreDialog = true
-                                            },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        ) {
-                                            Text("Restore")
-                                        }
-                                        Button(
-                                            onClick = { },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                            )
-                                        ) {
-                                            Text("Delete")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    Text("Choose backup file…")
                 }
             }
         }
-        Spacer(modifier = Modifier.height(24.dp))
 
-        // Backup dialog
-        if (showBackupDialog) {
-            AlertDialog(
-                onDismissRequest = { showBackupDialog = false },
-                title = { Text("Create Backup") },
-                text = {
-                    Column {
-                        Text(
-                            text = "This will create an encrypted backup of all connections, settings, and data.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = "Backup file: port_pilot_backup_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())}.portpilot",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { showBackupDialog = false }) {
-                        Text("Create Backup")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showBackupDialog = false }) {
-                        Text("Cancel")
-                    }
-                }
-            )
-        }
-
-        // Restore dialog
-        if (showRestoreDialog && restoreTarget != null) {
-            AlertDialog(
-                onDismissRequest = { showRestoreDialog = false; restoreTarget = null },
-                title = { Text("Restore Backup") },
-                text = {
-                    Column {
-                        Text(
-                            text = "Restore backup from ${formatTimestamp(restoreTarget!!.timestamp)}?",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Size: ${formatSize(restoreTarget!!.fileSize)} | Encrypted: ${restoreTarget!!.encrypted}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "This will replace all current connections and settings.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { showRestoreDialog = false; restoreTarget = null }) {
-                        Text("Restore")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showRestoreDialog = false; restoreTarget = null }) {
-                        Text("Cancel")
-                    }
-                }
+        message?.let { text ->
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
             )
         }
     }
-}
 
-@Composable
-private fun formatSize(bytes: Long): String = when {
-    bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-    bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-    else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    if (pendingRestorePayload != null) {
+        AlertDialog(
+            onDismissRequest = { if (!restoring) pendingRestorePayload = null },
+            title = { Text("Restore backup") },
+            text = {
+                Column {
+                    Text("Enter the password this backup was created with. Restoring replaces all current hosts and snippets.")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = restorePassword,
+                        onValueChange = { restorePassword = it },
+                        label = { Text("Backup password") },
+                        singleLine = true,
+                        visualTransformation = if (restorePasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { restorePasswordVisible = !restorePasswordVisible }) {
+                                Icon(
+                                    painter = painterResource(
+                                        if (restorePasswordVisible) R.drawable.ic_visibility_off else R.drawable.ic_visibility
+                                    ),
+                                    contentDescription = if (restorePasswordVisible) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val payload = pendingRestorePayload ?: return@Button
+                        restoring = true
+                        scope.launch {
+                            val result = runCatching {
+                                ConnectionRepository.importEncryptedBackup(payload, restorePassword)
+                            }
+                            restoring = false
+                            if (result.isSuccess) {
+                                pendingRestorePayload = null
+                                restorePassword = ""
+                                viewModel.reloadAfterRestore()
+                                toast("Backup restored")
+                            } else {
+                                toast(
+                                    "Restore failed: ${
+                                        result.exceptionOrNull()?.message ?: "wrong password or corrupted file"
+                                    }"
+                                )
+                            }
+                        }
+                    },
+                    enabled = !restoring && restorePassword.isNotEmpty()
+                ) {
+                    if (restoring) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { if (!restoring) pendingRestorePayload = null }
+                ) { Text("Cancel") }
+            }
+        )
+    }
 }
-
-@Composable
-private fun formatTimestamp(millis: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))

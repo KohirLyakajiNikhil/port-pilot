@@ -3,8 +3,6 @@ package com.portpilot.app
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.portpilot.app.data.Alert
-import com.portpilot.app.data.AlertRule
 import com.portpilot.app.data.Connection
 import com.portpilot.app.data.ConnectionRepository
 import com.portpilot.app.data.ConnectionStatus
@@ -24,8 +22,6 @@ import com.portpilot.app.data.MultiServerExecution
 import com.portpilot.app.data.MultiServerResult
 import com.portpilot.app.data.DockerContainer
 import com.portpilot.app.data.DockerImage
-import com.portpilot.app.data.BackupRecord
-import com.portpilot.app.data.BackupResult
 import com.portpilot.app.data.AppSettings
 import com.portpilot.app.data.CommandHistoryEntry
 import com.portpilot.app.data.CommandHistoryRepository
@@ -210,11 +206,6 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     private val _multiServerExecutions = MutableStateFlow<List<MultiServerExecution>>(emptyList())
     val multiServerExecutions: StateFlow<List<MultiServerExecution>> = _multiServerExecutions.asStateFlow()
 
-    private val _alertRules = MutableStateFlow<List<AlertRule>>(emptyList())
-    val alertRules: StateFlow<List<AlertRule>> = _alertRules.asStateFlow()
-
-    private val _alerts = MutableStateFlow<List<Alert>>(emptyList())
-    val alerts: StateFlow<List<Alert>> = _alerts.asStateFlow()
 
     private val _testResult = MutableStateFlow<ConnectionStatus?>(null)
     val testResult: StateFlow<ConnectionStatus?> = _testResult.asStateFlow()
@@ -249,7 +240,6 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         AppForegroundTracker.register(application)
         loadConnections()
         loadSnippets()
-        loadAlertRules()
         loadSettings()
         loadKnownHosts()
         loadSshKeys()
@@ -759,8 +749,6 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             _pendingHostKey.value = null
             _terminalHistory.value = emptyList()
             _snippets.value = emptyList()
-            _alertRules.value = emptyList()
-            _alerts.value = emptyList()
             _tunnels.value = emptyList()
             _tunnelError.value = null
             resetSftpState()
@@ -1684,167 +1672,15 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     // ------------------------------------------------------------------ Backup / Restore
 
-    private val _backupRecords = MutableStateFlow<List<BackupRecord>>(emptyList())
-    val backupRecords: StateFlow<List<BackupRecord>> = _backupRecords.asStateFlow()
-
-    private val _backupInProgress = MutableStateFlow(false)
-    val backupInProgress: StateFlow<Boolean> = _backupInProgress.asStateFlow()
-
-    private val _backupResult = MutableStateFlow<BackupResult?>(null)
-    val backupResult: StateFlow<BackupResult?> = _backupResult.asStateFlow()
-
-    fun createBackup(password: String?) {
-        viewModelScope.launch {
-            _backupInProgress.value = true
-            _backupResult.value = null
-            try {
-                val pwd = password ?: ""
-                val encrypted = ConnectionRepository.exportEncryptedBackup(pwd)
-                val backupId = java.util.UUID.randomUUID().toString()
-                val timestamp = System.currentTimeMillis()
-                val backupFile = "port_pilot_backup_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss").format(java.util.Date())}.portpilot"
-
-                _backupRecords.value = _backupRecords.value + BackupRecord(
-                    id = backupId,
-                    timestamp = timestamp,
-                    filePath = backupFile,
-                    fileSize = encrypted.length.toLong(),
-                    encrypted = pwd.isNotBlank(),
-                    checksum = java.util.UUID.randomUUID().toString().substring(0, 8)
-                )
-                _backupResult.value = BackupResult.Success("Backup created successfully")
-            } catch (e: Exception) {
-                _backupResult.value = BackupResult.Error("Backup failed: ${e.message ?: "unknown error"}")
-            } finally {
-                _backupInProgress.value = false
-            }
-        }
-    }
-
-    fun restoreBackup(backup: BackupRecord, password: String) {
-        viewModelScope.launch {
-            _backupInProgress.value = true
-            _backupResult.value = null
-            try {
-                // Note: The actual encrypted data would need to be stored/retrieved
-                // from the backup file. For now, we require the user to provide
-                // the encrypted payload directly.
-                _backupResult.value = BackupResult.Error("Restore requires the backup file payload. Please re-export and import via file.")
-            } catch (e: Exception) {
-                _backupResult.value = BackupResult.Error("Restore failed: ${e.message ?: "unknown error"}")
-            } finally {
-                _backupInProgress.value = false
-            }
-        }
-    }
-
-    fun restoreBackupFromPayload(encryptedPayload: String, password: String) {
-        viewModelScope.launch {
-            _backupInProgress.value = true
-            _backupResult.value = null
-            try {
-                ConnectionRepository.importEncryptedBackup(encryptedPayload, password)
-                loadConnections()
-                loadSnippets()
-                loadAlertRules()
-                _backupResult.value = BackupResult.Success("Backup restored successfully")
-            } catch (e: Exception) {
-                _backupResult.value = BackupResult.Error("Restore failed: ${e.message ?: "unknown error"}")
-            } finally {
-                _backupInProgress.value = false
-            }
-        }
-    }
-
-    fun clearBackupResult() {
-        _backupResult.value = null
-    }
-
-    // ------------------------------------------------------------------ Alert rules
-
-    fun loadAlertRules() {
-        viewModelScope.launch {
-            _alertRules.value = ConnectionRepository.loadAlertRules()
-        }
-    }
-
-    fun saveAlertRule(rule: AlertRule) {
-        viewModelScope.launch {
-            ConnectionRepository.saveAlertRule(rule)
-            loadAlertRules()
-        }
-    }
-
-    fun deleteAlertRule(id: String) {
-        viewModelScope.launch {
-            ConnectionRepository.deleteAlertRule(id)
-            loadAlertRules()
-        }
-    }
-
-    suspend fun checkAlerts() {
-        val conn = _selectedConnection.value ?: return
-        val stats = statsCache[conn.id] ?: return
-        val rules = _alertRules.value.filter { it.enabled && it.serverId == conn.id }
-        val now = System.currentTimeMillis()
-        for (rule in rules) {
-            if (now - rule.lastTriggered < rule.cooldownSeconds * 1000) continue
-            var triggered = false
-            var value = 0.0
-            when (rule.metric) {
-                AlertRule.AlertMetric.CPU -> {
-                    value = stats.cpuPercent
-                    triggered = when (rule.comparison) {
-                        AlertRule.AlertComparison.GREATER_THAN -> value > rule.threshold
-                        AlertRule.AlertComparison.LESS_THAN -> value < rule.threshold
-                        AlertRule.AlertComparison.EQUALS -> value == rule.threshold
-                    }
-                }
-                AlertRule.AlertMetric.RAM -> {
-                    value = stats.ramPercent
-                    triggered = when (rule.comparison) {
-                        AlertRule.AlertComparison.GREATER_THAN -> value > rule.threshold
-                        AlertRule.AlertComparison.LESS_THAN -> value < rule.threshold
-                        AlertRule.AlertComparison.EQUALS -> value == rule.threshold
-                    }
-                }
-                AlertRule.AlertMetric.DISK -> {
-                    value = stats.diskPercent
-                    triggered = when (rule.comparison) {
-                        AlertRule.AlertComparison.GREATER_THAN -> value > rule.threshold
-                        AlertRule.AlertComparison.LESS_THAN -> value < rule.threshold
-                        AlertRule.AlertComparison.EQUALS -> value == rule.threshold
-                    }
-                }
-                AlertRule.AlertMetric.SWAP -> {
-                    value = stats.swapPercent
-                    triggered = when (rule.comparison) {
-                        AlertRule.AlertComparison.GREATER_THAN -> value > rule.threshold
-                        AlertRule.AlertComparison.LESS_THAN -> value < rule.threshold
-                        AlertRule.AlertComparison.EQUALS -> value == rule.threshold
-                    }
-                }
-            }
-            if (triggered) {
-                val alertMetric = when (rule.metric) {
-                    AlertRule.AlertMetric.CPU -> Alert.AlertMetric.CPU
-                    AlertRule.AlertMetric.RAM -> Alert.AlertMetric.RAM
-                    AlertRule.AlertMetric.DISK -> Alert.AlertMetric.DISK
-                    AlertRule.AlertMetric.SWAP -> Alert.AlertMetric.SWAP
-                }
-                val alert = Alert(
-                    id = UUID.randomUUID().toString(),
-                    ruleId = rule.id,
-                    serverId = conn.id,
-                    metric = alertMetric,
-                    value = value,
-                    threshold = rule.threshold
-                )
-                ConnectionRepository.saveAlertRule(rule.copy(lastTriggered = now))
-                _alerts.value = _alerts.value + alert
-                appendTerminal(listOf("— ALERT: ${rule.metric} is ${value.toInt()}% (threshold: ${rule.threshold.toInt()}%) —"))
-            }
-        }
+    /** Reloads all local state after an encrypted-backup restore replaces the stores. */
+    fun reloadAfterRestore() {
+        loadConnections()
+        loadSnippets()
+        loadSettings()
+        loadKnownHosts()
+        loadSshKeys()
+        loadCommandHistory()
+        SshService.sync(appContext)
     }
 
     // ------------------------------------------------------------------ SSH keys

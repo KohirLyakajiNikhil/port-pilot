@@ -171,33 +171,6 @@ data class SnippetExecution(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-data class AlertRule(
-    val id: String,
-    val serverId: String,
-    val metric: AlertMetric,
-    val threshold: Double,
-    val comparison: AlertComparison,
-    val enabled: Boolean = true,
-    val cooldownSeconds: Int = 300,
-    val lastTriggered: Long = 0
-) {
-    enum class AlertMetric { CPU, RAM, DISK, SWAP }
-    enum class AlertComparison { GREATER_THAN, LESS_THAN, EQUALS }
-}
-
-data class Alert(
-    val id: String,
-    val ruleId: String,
-    val serverId: String,
-    val metric: AlertMetric,
-    val value: Double,
-    val threshold: Double,
-    val timestamp: Long = System.currentTimeMillis(),
-    val acknowledged: Boolean = false
-) {
-    enum class AlertMetric { CPU, RAM, DISK, SWAP }
-}
-
 // ------------------------------------------------------------------ Multi-Server Execution
 
 data class MultiServerExecution(
@@ -223,45 +196,6 @@ data class MultiServerResult(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-// ------------------------------------------------------------------ Biometric / Session Lock
-
-data class SessionLockConfig(
-    val enabled: Boolean = false,
-    val biometricEnabled: Boolean = false,
-    val autoLockSeconds: Int = 300,
-    val requirePinFallback: Boolean = true,
-    val lastLockedAt: Long = 0,
-    val pinHash: String? = null
-)
-
-// ------------------------------------------------------------------ Secure Backup
-
-data class BackupConfiguration(
-    val autoBackupEnabled: Boolean = false,
-    val backupIntervalHours: Int = 24,
-    val lastBackupAt: Long = 0,
-    val backupLocation: String? = null,
-    val encryptionEnabled: Boolean = true,
-    val encryptionPassword: String? = null
-)
-
-data class BackupRecord(
-    val id: String,
-    val timestamp: Long,
-    val filePath: String,
-    val fileSize: Long,
-    val encrypted: Boolean,
-    val checksum: String
-)
-
-sealed class BackupResult {
-    data class Success(val message: String) : BackupResult()
-    data class Error(val message: String) : BackupResult()
-    object InProgress : BackupResult()
-}
-
-// ------------------------------------------------------------------ Settings
-
 data class AppSettings(
     val theme: String = "System",           // "System", "Light", "Dark"
     val terminalFontSize: String = "Medium", // "Small", "Medium", "Large"
@@ -275,7 +209,13 @@ data class AppSettings(
     // Writes a local troubleshooting log (Settings → Data & Storage). Never uploaded.
     val debugLogging: Boolean = true,
     // Posts a notification when a command finishes while the app is backgrounded.
-    val notifyCommandFinished: Boolean = false
+    val notifyCommandFinished: Boolean = false,
+    // Session Lock: require biometric/device-screen unlock after backgrounding.
+    val sessionLockEnabled: Boolean = false,
+    val sessionLockBiometric: Boolean = true,
+    val sessionLockSeconds: Int = 0,      // 0 = lock as soon as the app is backgrounded
+    // Local, rule-based terminal command suggestions (history + snippets).
+    val terminalSuggestions: Boolean = true
 )
 
 // ------------------------------------------------------------------ Docker / Kubernetes
@@ -297,95 +237,3 @@ data class DockerImage(
     val size: Long,
     val createdAt: Long = 0
 )
-
-data class KubernetesPod(
-    val name: String,
-    val namespace: String,
-    val status: String,
-    val ready: Int,
-    val total: Int,
-    val restarts: Int,
-    val age: String
-)
-
-data class KubernetesDeployment(
-    val name: String,
-    val namespace: String,
-    val replicas: Int,
-    val available: Int,
-    val unavailable: Int,
-    val age: String
-)
-
-// ------------------------------------------------------------------ Alert Notification
-
-data class NotificationConfig(
-    val enabled: Boolean = false,
-    val emailEnabled: Boolean = false,
-    val emailAddress: String? = null,
-    val pushEnabled: Boolean = false,
-    val slackEnabled: Boolean = false,
-    val slackWebhookUrl: String? = null
-)
-
-data class Notification(
-    val id: String,
-    val title: String,
-    val message: String,
-    val timestamp: Long = System.currentTimeMillis(),
-    val read: Boolean = false
-)
-
-// ------------------------------------------------------------------ AI Configuration
-
-enum class AiProviderType {
-    OPENAI("OpenAI", "api.openai.com"),
-    GEMINI("Google Gemini", "generativelanguage.googleapis.com"),
-    CLAUDE("Anthropic Claude", "api.anthropic.com"),
-    NVIDIA("NVIDIA NIM", "integrate.api.nvidia.com");
-
-    val label: String
-    val host: String
-
-    constructor(label: String, host: String) {
-        this.label = label
-        this.host = host
-    }
-}
-
-data class AiConfiguration(
-    val enabled: Boolean = false,
-    val provider: AiProviderType = AiProviderType.OPENAI,
-    val model: String = "gpt-4o-mini",
-    val baseUrl: String = "",
-    val apiKey: String = "",
-    val readOnlyMode: Boolean = true,
-    val temperature: Double = 0.3,
-    val maxTokens: Int = 1024,
-    val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
-) {
-    companion object {
-        val DEFAULT_SYSTEM_PROMPT = """
-            You are Port Pilot's AI server assistant. You help users with SSH
-            connections, Linux command lines, system logs, Docker, and
-            infrastructure troubleshooting.
-
-            Safety rules (never break these):
-            1. Never silently execute commands. Always propose a command first,
-               explain what it does, and wait for the user to approve it.
-            2. Prefer read-only diagnostics (ps, df, free, top, journalctl,
-               systemctl status, ls, cat, grep) over destructive commands.
-            3. Warn before any destructive command (rm, dd, mkfs, shutdown,
-               reboot, systemctl stop/disable, chmod -R, chown -R,
-               docker rm/rmi, kubectl delete).
-            4. Never ask for or repeat passwords, private keys, SSH keys, or
-               API keys.
-            5. If you are unsure, say so and suggest safer investigation steps.
-            6. Keep answers concise and actionable.
-            7. When you propose a shell command, wrap it in a code block and
-               prefix it with $ so it can be copied and approved.
-            """.trimIndent()
-    }
-}

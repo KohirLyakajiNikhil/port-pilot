@@ -24,8 +24,6 @@ import javax.crypto.SecretKeyFactory
 
 private val Context.connectionsDataStore: DataStore<Preferences> by preferencesDataStore(name = "connections_datastore")
 private val Context.snippetsDataStore: DataStore<Preferences> by preferencesDataStore(name = "snippets_datastore")
-private val Context.alertsDataStore: DataStore<Preferences> by preferencesDataStore(name = "alerts_datastore")
-private val Context.aiConfigDataStore: DataStore<Preferences> by preferencesDataStore(name = "ai_config_datastore")
 
 /**
  * Local, offline-first connection storage.
@@ -386,127 +384,6 @@ object ConnectionRepository {
         )
     }
 
-    // ------------------------------------------------------------------ AI Configuration
-
-    private val AI_CONFIG_KEY = stringPreferencesKey("ai_config_json")
-
-    suspend fun saveAiConfiguration(config: AiConfiguration) = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val json = JSONObject().apply {
-                put("enabled", config.enabled)
-                put("provider", config.provider.name)
-                put("model", config.model)
-                put("baseUrl", config.baseUrl)
-                put("apiKey", CredentialCipher.encrypt(config.apiKey) ?: "")
-                put("readOnlyMode", config.readOnlyMode)
-                put("temperature", config.temperature)
-                put("maxTokens", config.maxTokens)
-                put("systemPrompt", config.systemPrompt)
-                put("createdAt", config.createdAt)
-                put("updatedAt", System.currentTimeMillis())
-            }
-            requireContext().aiConfigDataStore.edit { settings ->
-                settings[AI_CONFIG_KEY] = json.toString()
-            }
-        }
-    }
-
-    suspend fun loadAiConfiguration(): AiConfiguration = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val raw = requireContext().aiConfigDataStore.data.first()[AI_CONFIG_KEY] ?: return@withLock AiConfiguration()
-            try {
-                val json = JSONObject(raw)
-                AiConfiguration(
-                    enabled = json.optBoolean("enabled", false),
-                    provider = runCatching { AiProviderType.valueOf(json.optString("provider", "OPENAI")) }
-                        .getOrDefault(AiProviderType.OPENAI),
-                    model = json.optString("model", "gpt-4o-mini"),
-                    baseUrl = json.optString("baseUrl", ""),
-                    apiKey = CredentialCipher.decrypt(json.optString("apiKey").ifBlank { null }) ?: "",
-                    readOnlyMode = json.optBoolean("readOnlyMode", true),
-                    temperature = json.optDouble("temperature", 0.3),
-                    maxTokens = json.optInt("maxTokens", 1024),
-                    systemPrompt = json.optString("systemPrompt", AiConfiguration.DEFAULT_SYSTEM_PROMPT),
-                    createdAt = json.optLong("createdAt", System.currentTimeMillis()),
-                    updatedAt = json.optLong("updatedAt", System.currentTimeMillis())
-                )
-            } catch (_: Exception) {
-                AiConfiguration()
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------ Alert rules
-
-    private val ALERTS_KEY = stringPreferencesKey("alerts_json")
-
-    suspend fun saveAlertRule(rule: AlertRule) = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val existing = readAlertRules().first.filter { it.id != rule.id }
-            writeAlertRules(existing + rule)
-        }
-    }
-
-    suspend fun loadAlertRules(): List<AlertRule> = withContext(Dispatchers.IO) {
-        mutex.withLock { readAlertRules().first }
-    }
-
-    suspend fun deleteAlertRule(id: String) = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val existing = readAlertRules().first.filter { it.id != id }
-            writeAlertRules(existing)
-        }
-    }
-
-    private suspend fun readAlertRules(): Pair<List<AlertRule>, Boolean> {
-        val raw = requireContext().alertsDataStore.data.first()[ALERTS_KEY] ?: return emptyList<AlertRule>() to false
-        val result = mutableListOf<AlertRule>()
-        try {
-            val array = JSONArray(raw)
-            for (i in 0 until array.length()) {
-                result.add(alertRuleFromJson(array.getJSONObject(i)))
-            }
-        } catch (_: Exception) {
-        }
-        return result to false
-    }
-
-    private suspend fun writeAlertRules(rules: List<AlertRule>) {
-        val array = JSONArray()
-        rules.forEach { array.put(alertRuleToJson(it)) }
-        requireContext().alertsDataStore.edit { settings ->
-            settings[ALERTS_KEY] = array.toString()
-        }
-    }
-
-    private fun alertRuleToJson(r: AlertRule): JSONObject {
-        return JSONObject().apply {
-            put("id", r.id)
-            put("serverId", r.serverId)
-            put("metric", r.metric.name)
-            put("threshold", r.threshold)
-            put("comparison", r.comparison.name)
-            put("enabled", r.enabled)
-            put("cooldownSeconds", r.cooldownSeconds)
-            put("lastTriggered", r.lastTriggered)
-        }
-    }
-
-    private fun alertRuleFromJson(obj: JSONObject): AlertRule {
-        return AlertRule(
-            id = obj.optString("id"),
-            serverId = obj.optString("serverId"),
-            metric = runCatching { AlertRule.AlertMetric.valueOf(obj.optString("metric", "CPU")) }
-                .getOrDefault(AlertRule.AlertMetric.CPU),
-            threshold = obj.optDouble("threshold", 90.0),
-            comparison = runCatching { AlertRule.AlertComparison.valueOf(obj.optString("comparison", "GREATER_THAN")) }
-                .getOrDefault(AlertRule.AlertComparison.GREATER_THAN),
-            enabled = obj.optBoolean("enabled", true),
-            cooldownSeconds = obj.optInt("cooldownSeconds", 300),
-            lastTriggered = obj.optLong("lastTriggered", 0)
-        )
-    }
-
     // ------------------------------------------------------------------ Settings
 
     private val SETTINGS_KEY = stringPreferencesKey("app_settings_json")
@@ -525,6 +402,10 @@ object ConnectionRepository {
                 put("keepScreenOn", settings.keepScreenOn)
                 put("debugLogging", settings.debugLogging)
                 put("notifyCommandFinished", settings.notifyCommandFinished)
+                put("sessionLockEnabled", settings.sessionLockEnabled)
+                put("sessionLockBiometric", settings.sessionLockBiometric)
+                put("sessionLockSeconds", settings.sessionLockSeconds)
+                put("terminalSuggestions", settings.terminalSuggestions)
             }
             requireContext().connectionsDataStore.edit { settingsStore ->
                 settingsStore[SETTINGS_KEY] = json.toString()
@@ -548,7 +429,11 @@ object ConnectionRepository {
                     defaultTerminalType = json.optString("defaultTerminalType", "xterm-256color"),
                     keepScreenOn = json.optBoolean("keepScreenOn", false),
                     debugLogging = json.optBoolean("debugLogging", true),
-                    notifyCommandFinished = json.optBoolean("notifyCommandFinished", false)
+                    notifyCommandFinished = json.optBoolean("notifyCommandFinished", false),
+                    sessionLockEnabled = json.optBoolean("sessionLockEnabled", false),
+                    sessionLockBiometric = json.optBoolean("sessionLockBiometric", true),
+                    sessionLockSeconds = json.optInt("sessionLockSeconds", 0),
+                    terminalSuggestions = json.optBoolean("terminalSuggestions", true)
                 )
             } catch (_: Exception) {
                 AppSettings()
@@ -556,7 +441,7 @@ object ConnectionRepository {
         }
     }
 
-    /** Removes all locally stored connections, settings, snippets, alerts and AI configuration. */
+    /** Removes all locally stored connections, settings and snippets. */
     suspend fun clearAllData() = withContext(Dispatchers.IO) {
         mutex.withLock {
             val context = requireContext()
@@ -566,8 +451,6 @@ object ConnectionRepository {
                 prefs.remove(SETTINGS_KEY)
             }
             context.snippetsDataStore.edit { prefs -> prefs.remove(SNIPPETS_KEY) }
-            context.alertsDataStore.edit { prefs -> prefs.remove(ALERTS_KEY) }
-            context.aiConfigDataStore.edit { prefs -> prefs.remove(AI_CONFIG_KEY) }
         }
     }
 
@@ -605,16 +488,12 @@ object ConnectionRepository {
     private suspend fun buildBackupPayload(): String {
         val connections = readConnections().first
         val snippets = readSnippets().first
-        val alertRules = readAlertRules().first
-        val aiConfigRaw = requireContext().aiConfigDataStore.data.first()[AI_CONFIG_KEY] ?: "{}"
 
         return JSONObject().apply {
             put("formatVersion", BACKUP_FORMAT_VERSION)
             put("exportedAt", System.currentTimeMillis())
             put("connections", JSONArray(connections.map { connectionToJson(it) }))
             put("snippets", JSONArray(snippets.map { snippetToJson(it) }))
-            put("alertRules", JSONArray(alertRules.map { alertRuleToJson(it) }))
-            put("aiConfig", aiConfigRaw)
         }.toString()
     }
 
@@ -637,19 +516,7 @@ object ConnectionRepository {
         }
         writeSnippets(snippets)
 
-        // Alert rules
-        val alertArr = obj.optJSONArray("alertRules") ?: JSONArray()
-        val alerts = mutableListOf<AlertRule>()
-        for (i in 0 until alertArr.length()) {
-            alerts.add(alertRuleFromJson(alertArr.getJSONObject(i)))
-        }
-        writeAlertRules(alerts)
-
-        // AI config
-        val aiConfigJson = obj.optString("aiConfig", "{}")
-        requireContext().aiConfigDataStore.edit { settings ->
-            settings[AI_CONFIG_KEY] = aiConfigJson
-        }
+        // Unknown keys (older backups carried alertRules/aiConfig) are ignored.
     }
 
     private fun encryptBackup(plaintext: String, password: String): String {
