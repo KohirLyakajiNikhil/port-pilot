@@ -852,82 +852,96 @@ fun TerminalScreen(
 
 
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (shellStarted) "● ${settings.defaultTerminalType}" else "● Not connected",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (shellStarted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                maxLines = 1
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = "$gridLabel  •  ${fontSize.toInt()}pt",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-            TextButton(
-                onClick = { fontSize = (fontSize - 1).coerceIn(10f, 24f) },
-                contentPadding = PaddingValues(horizontal = 5.dp),
-                modifier = Modifier.height(32.dp)
+        // Info row (status + grid/font size) and a separate scrollable
+        // action row: on narrow phones a single row pushed SNIP/HIST/keyboard
+        // off-screen where they could not be tapped.
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("A−", style = MaterialTheme.typography.labelSmall)
-            }
-            TextButton(
-                onClick = { fontSize = (fontSize + 1).coerceIn(10f, 24f) },
-                contentPadding = PaddingValues(horizontal = 5.dp),
-                modifier = Modifier.height(32.dp)
-            ) {
-                Text("A+", style = MaterialTheme.typography.labelSmall)
-            }
-            TextButton(
-                onClick = { showToolbar = !showToolbar },
-                contentPadding = PaddingValues(horizontal = 5.dp),
-                modifier = Modifier.height(32.dp)
-            ) {
-                Text(if (showToolbar) "Hide keys" else "Keys", style = MaterialTheme.typography.labelSmall)
-            }
-            TextButton(
-                onClick = { showSnippetPicker = true },
-                contentPadding = PaddingValues(horizontal = 5.dp),
-                modifier = Modifier.height(32.dp)
-            ) {
-                Text("SNIP", style = MaterialTheme.typography.labelSmall)
-            }
-            TextButton(
-                onClick = { showHistoryPicker = true },
-                contentPadding = PaddingValues(horizontal = 5.dp),
-                modifier = Modifier.height(32.dp)
-            ) {
-                Text("HIST", style = MaterialTheme.typography.labelSmall)
-            }
-            IconButton(
-                onClick = {
-                    // Reliable way to bring the keyboard back, independent of
-                    // terminal tap handling.
-                    showTerminalKeyboard()
-                },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_keyboard),
-                    contentDescription = "Show keyboard",
-                    tint = MaterialTheme.colorScheme.primary
+                Text(
+                    text = if (shellStarted) "● ${settings.defaultTerminalType}" else "● Not connected",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (shellStarted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "$gridLabel  •  ${fontSize.toInt()}pt",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
                 )
             }
-            IconButton(
-                onClick = { isSplitScreen = !isSplitScreen },
-                modifier = Modifier.size(36.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_add),
-                    contentDescription = "Split screen",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                TextButton(
+                    onClick = { fontSize = (fontSize - 1).coerceIn(10f, 24f) },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("A−", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(
+                    onClick = { fontSize = (fontSize + 1).coerceIn(10f, 24f) },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("A+", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(
+                    onClick = { showToolbar = !showToolbar },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text(if (showToolbar) "Hide keys" else "Keys", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(
+                    onClick = { showSnippetPicker = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("SNIP", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(
+                    onClick = { showHistoryPicker = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("HIST", style = MaterialTheme.typography.labelSmall)
+                }
+                IconButton(
+                    onClick = {
+                        // Reliable way to bring the keyboard back, independent
+                        // of terminal tap handling.
+                        showTerminalKeyboard()
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_keyboard),
+                        contentDescription = "Show keyboard",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
+                    onClick = { isSplitScreen = !isSplitScreen },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add),
+                        contentDescription = "Split screen",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

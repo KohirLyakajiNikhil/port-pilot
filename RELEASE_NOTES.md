@@ -1,5 +1,13 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.4 (build 32) - latest-dev
+
+### Fixed
+
+- **Terminal action row no longer clipped** — on narrow screens A−/A+/Hide keys/SNIP/HIST/keyboard/split all sat in one row, pushing SNIP off the edge and hiding HIST, the keyboard button and split-screen entirely. The status/grid info is now one row and the action buttons are a second horizontally scrollable row, so every control is visible and tappable.
+
+---
+
 ## Port Pilot v1.9.3 (build 31) - latest-dev
 
 ### Fixed
