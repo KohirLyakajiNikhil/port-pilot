@@ -91,23 +91,13 @@ class SshConnectionManager private constructor(private val context: Context) {
         private const val MAX_TRANSFER_FILES = 5000
     }
 
-    // Debug log file: written to /storage/emulated/0/Documents/portpilot-debug.log
-    private val DEBUG_LOG_PATH = "/storage/emulated/0/Documents/portpilot-debug.log"
-    private val logDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-
     /**
-     * Appends a debug message to the debug log file in Documents.
-     * Never throws — failures are silently ignored.
+     * Appends a debug message through [DebugFileLog] so connection failures
+     * land in the same Documents/portpilot-debug.log as the rest of the app
+     * (including MediaStore fallback and the debug-logging toggle).
      */
     private fun debugLog(message: String) {
-        runCatching {
-            val file = File(DEBUG_LOG_PATH)
-            file.parentFile.mkdirs()
-            val timestamp = logDateFormat.format(Date())
-            FileWriter(file, true).use { writer ->
-                writer.append("[$timestamp] $message\n")
-            }
-        }
+        runCatching { com.portpilot.app.util.DebugFileLog.log(message) }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -254,10 +244,15 @@ class SshConnectionManager private constructor(private val context: Context) {
             }
 
             ConnectionRepository.setConnectionStatus(connection.id, true)
+            debugLog("connect OK host=${connection.host}:${connection.port} user=${connection.username} id=${connection.id}")
             return ConnectionStatus(connection.id, true, "connected")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            debugLog(
+                "connect FAILED host=${connection.host}:${connection.port} user=${connection.username} " +
+                    "auth=${connection.authMethod} error=${describeError(e)}"
+            )
             val rejectedHostKey = verifier.rejection
             if (rejectedHostKey != null) {
                 ConnectionRepository.setConnectionStatus(connection.id, false)
@@ -308,8 +303,22 @@ class SshConnectionManager private constructor(private val context: Context) {
 
         val settings = runCatching { ConnectionRepository.loadSettings() }.getOrDefault(AppSettings())
         val knownKey = runCatching { HostKeyRepository.find(connection.host, connection.port) }.getOrNull()
-        val verifier = SshHostKeyVerifier(connection.id, knownKey, settings.hostKeyChecking)
+        // A test must not persist trust, but it also should not report failure
+        // just because the host key is not trusted yet: in Ask mode accept an
+        // unknown key transiently and tell the user it will be verified on the
+        // first real Connect. A *changed* known key still stays unverified.
+        val testHostKeyMode = if (settings.hostKeyChecking == HostKeyMode.ASK && knownKey == null) {
+            HostKeyMode.ACCEPT
+        } else {
+            settings.hostKeyChecking
+        }
+        val verifier = SshHostKeyVerifier(connection.id, knownKey, testHostKeyMode)
         val client = SSHClient()
+        debugLog(
+            "testConnection start host=${connection.host}:${connection.port} user=${connection.username} " +
+                "auth=${connection.authMethod} hostKeyChecking=${settings.hostKeyChecking} " +
+                "knownHostKey=${knownKey != null} keyFile=${connection.keyFilePath != null}"
+        )
 
         coroutineContext.ensureActive()
 
@@ -333,6 +342,7 @@ class SshConnectionManager private constructor(private val context: Context) {
 
             val rejectedHostKey = verifier.rejection
             if (rejectedHostKey != null) {
+                debugLog("testConnection host key unverified host=${connection.host}:${connection.port}")
                 return ConnectionStatus(
                     connectionId = connection.id,
                     isConnected = false,
@@ -343,6 +353,7 @@ class SshConnectionManager private constructor(private val context: Context) {
             }
             val blockedHostKey = verifier.policyBlocked
             if (blockedHostKey != null) {
+                debugLog("testConnection host key blocked by policy host=${connection.host}:${connection.port}")
                 return ConnectionStatus(
                     connectionId = connection.id,
                     isConnected = false,
@@ -352,12 +363,35 @@ class SshConnectionManager private constructor(private val context: Context) {
                 )
             }
 
-            return ConnectionStatus(connection.id, true, "connected")
+            val newHostKey = verifier.autoAccepted
+            val note = if (newHostKey != null && settings.hostKeyChecking == HostKeyMode.ASK) {
+                "Host key not trusted yet — you'll be asked to verify it on first Connect."
+            } else null
+            debugLog(
+                "testConnection OK host=${connection.host}:${connection.port} user=${connection.username}" +
+                    (if (newHostKey != null) " newHostKey=${newHostKey.fingerprint}" else "")
+            )
+            return ConnectionStatus(connection.id, true, "connected", errorMessage = note)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val rejectedHostKey = verifier.rejection
+            if (rejectedHostKey != null) {
+                debugLog(
+                    "testConnection host key unverified host=${connection.host}:${connection.port} " +
+                        "changed=${rejectedHostKey.isChanged} error=${describeError(e)}"
+                )
+                return ConnectionStatus(
+                    connectionId = connection.id,
+                    isConnected = false,
+                    status = "host_key_unverified",
+                    errorMessage = hostKeyMessage(rejectedHostKey),
+                    pendingHostKey = rejectedHostKey
+                )
+            }
             val blockedHostKey = verifier.policyBlocked
             if (blockedHostKey != null) {
+                debugLog("testConnection host key blocked by policy host=${connection.host}:${connection.port}")
                 return ConnectionStatus(
                     connectionId = connection.id,
                     isConnected = false,
@@ -366,11 +400,16 @@ class SshConnectionManager private constructor(private val context: Context) {
                         "Host key checking is set to \"${HostKeyMode.REJECT}\" in Settings."
                 )
             }
+            val message = e.message?.takeIf { it.isNotBlank() } ?: "Connection failed"
+            debugLog(
+                "testConnection FAILED host=${connection.host}:${connection.port} user=${connection.username} " +
+                    "auth=${connection.authMethod} error=${describeError(e)}"
+            )
             return ConnectionStatus(
                 connectionId = connection.id,
                 isConnected = false,
                 status = "error",
-                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Connection failed"
+                errorMessage = message
             )
         } finally {
             runCatching { client.disconnect() }

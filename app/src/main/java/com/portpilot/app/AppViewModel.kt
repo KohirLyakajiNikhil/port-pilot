@@ -359,9 +359,18 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         }
     }
 
+    private var testJob: Job? = null
+
+    fun clearTestResult() {
+        testJob?.cancel()
+        testJob = null
+        _testResult.value = null
+    }
+
     fun testConnection(connection: Connection) {
+        testJob?.cancel()
         _testResult.value = ConnectionStatus(connection.id, false, "testing")
-        viewModelScope.launch {
+        testJob = viewModelScope.launch {
             val result = connectionManager.testConnection(connection)
             withContext(Dispatchers.Main) {
                 _testResult.value = result

@@ -101,6 +101,14 @@ fun AddConnectionScreen(
     val parsingTimeout = connectTimeout.toIntOrNull()
     val parsingKeepAlive = keepAlive.toIntOrNull()
 
+    // A Test result belongs to the values it was run with — clear it when the
+    // screen opens or any connection detail changes so stale "failed"/"testing"
+    // states never stick around.
+    LaunchedEffect(initialId) { viewModel.clearTestResult() }
+    LaunchedEffect(host, port, username, authMethod, password, privateKey, pickedKeyFilePath, keyPassphrase) {
+        viewModel.clearTestResult()
+    }
+
     val passwordAvailable = original != null && original.authMethod == Connection.AuthMethod.PASSWORD &&
         !original.password.isNullOrEmpty()
     val keyAvailable = original != null && original.authMethod == Connection.AuthMethod.SSH_KEY &&
@@ -338,7 +346,7 @@ fun AddConnectionScreen(
                 val (text, color) = when {
                     testResult.isConnected -> Pair("Connection OK", MaterialTheme.colorScheme.success)
                     testResult.status == "host_key_unverified" -> Pair(
-                        "Host key unverified",
+                        "Host key not trusted yet",
                         MaterialTheme.colorScheme.warning
                     )
                     else -> Pair("Connection failed", MaterialTheme.colorScheme.error)
@@ -347,6 +355,35 @@ fun AddConnectionScreen(
                     text = text,
                     style = MaterialTheme.typography.bodySmall,
                     color = color
+                )
+            }
+        }
+        if (testResult != null && testResult.status != "testing" && testResult.isConnected) {
+            val note = testResult.errorMessage?.takeIf { it.isNotBlank() }
+            if (note != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (testResult != null && testResult.status != "testing" && !testResult.isConnected) {
+            val detail = when (testResult.status) {
+                "host_key_unverified" -> (
+                    testResult.errorMessage?.takeIf { it.isNotBlank() }
+                        ?: "Host key is not trusted yet"
+                    ) + ". Save this host, then tap Connect to review and trust its host key."
+                "error" -> testResult.errorMessage?.takeIf { it.isNotBlank() } ?: "Connection failed"
+                else -> testResult.errorMessage
+            }
+            if (!detail.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

@@ -1,5 +1,15 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.12 (build 40) - latest-dev
+
+### Fixed
+
+- **Test Connection works on hosts whose key isn't trusted yet** — in the default "Ask on first connect" mode, testing a never-connected host had its server key rejected, which fell through to the generic "Connection failed" message even though the credentials were fine. Test Connection now accepts the unknown key for that test only (it is not saved or trusted), reports **Connection OK** with a note that the first real Connect will ask you to verify the host key. Changed keys for an already-trusted host are still flagged, and real connection/auth failures show the actual reason instead of a generic label.
+- **Stale Test results are cleared** — opening the form, changing any host/credential field, or cancelling an in-flight test resets the result so an old "failed"/"testing" state never sticks to a different connection.
+- **Connection and Test Connection results are now written to the debug log** (`Documents/portpilot-debug.log`) with host, auth method, host-key state and the real error, and the SSH manager now uses the same MediaStore-safe log writer as the rest of the app.
+
+---
+
 ## Port Pilot v1.9.11 (build 39) - latest-dev
 
 ### Fixed

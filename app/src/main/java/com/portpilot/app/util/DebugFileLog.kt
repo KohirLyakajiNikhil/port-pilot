@@ -57,6 +57,7 @@ object DebugFileLog {
         appContext = context.applicationContext
     }
 
+    @Synchronized
     fun log(message: String) {
         if (!enabled) return
         Log.d(TAG, message)
