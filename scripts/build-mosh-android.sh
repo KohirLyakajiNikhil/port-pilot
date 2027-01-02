@@ -82,6 +82,8 @@ if [ ! -f "$PREFIX/lib/libncursesw.a" ]; then
       --with-default-terminfo-dir=/etc/terminfo >/dev/null &&
     make -j"$(nproc)" >/dev/null &&
     make install.libs install.includes >/dev/null)
+  # mosh includes <curses.h> without the ncursesw/ prefix
+  cp -f "$PREFIX/include/ncursesw/"*.h "$PREFIX/include/" 2>/dev/null || true
 fi
 
 # ---------------------------------------------------------------- mosh
