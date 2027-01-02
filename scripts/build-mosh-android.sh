@@ -84,6 +84,11 @@ if [ ! -f "$PREFIX/lib/libncursesw.a" ]; then
     make install.libs install.includes >/dev/null)
   # mosh includes <curses.h> without the ncursesw/ prefix
   cp -f "$PREFIX/include/ncursesw/"*.h "$PREFIX/include/" 2>/dev/null || true
+  # widec build names the termlib libtinfow; mosh links plain -ltinfo
+  for f in "$PREFIX/lib"/libtinfow.*; do
+    [ -e "$f" ] || continue
+    ln -sf "$(basename "$f")" "$PREFIX/lib/$(basename "$f" | sed 's/tinfow/tinfo/')"
+  done
 fi
 
 # ---------------------------------------------------------------- mosh
