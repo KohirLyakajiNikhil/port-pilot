@@ -319,7 +319,6 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         _tunnelError.value = null
         _tunnels.value = emptyList()
         resetSftpState()
-        startForegroundService()
         connectionManager.connect(connection) { status ->
             _status.value = status
             if (status.pendingHostKey != null) {

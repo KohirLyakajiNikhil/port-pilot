@@ -302,7 +302,7 @@ private fun MonitorContent(
         // Metric cards
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 MonitorMetricCard(
@@ -312,21 +312,21 @@ private fun MonitorContent(
                         String.format(Locale.US, "%.2f", it)
                     },
                     color = CpuColor,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 116.dp)
                 )
                 MonitorMetricCard(
                     title = "Memory",
                     value = "${stats.ramPercent.toInt()}%",
                     subtitle = "${stats.ramUsedMB} / ${stats.ramTotalMB} MB used",
                     color = RamColor,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 116.dp)
                 )
             }
         }
 
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 MonitorMetricCard(
@@ -334,7 +334,7 @@ private fun MonitorContent(
                     value = "${stats.diskPercent.toInt()}%",
                     subtitle = "${formatMb(stats.diskUsedMB)} / ${formatMb(stats.diskTotalMB)} used",
                     color = DiskColor,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 116.dp)
                 )
                 MonitorMetricCard(
                     title = "Swap",
@@ -345,7 +345,7 @@ private fun MonitorContent(
                         "No swap configured"
                     },
                     color = SwapColor,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 116.dp)
                 )
             }
         }
@@ -362,7 +362,7 @@ private fun MonitorContent(
 
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 MonitorMetricCard(
@@ -370,14 +370,14 @@ private fun MonitorContent(
                     value = stats.processCount.toString(),
                     subtitle = "Running processes",
                     color = ProcessColor,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 116.dp)
                 )
                 MonitorMetricCard(
                     title = "Uptime",
                     value = formatUptimeShort(stats.uptimeSeconds),
                     subtitle = formatUptime(stats.uptimeSeconds),
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 116.dp)
                 )
             }
         }

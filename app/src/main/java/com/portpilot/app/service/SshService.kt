@@ -51,9 +51,12 @@ class SshService : Service() {
             else -> {
                 val count = runCatching { connectionManager.getConnectedConnectionIds().size }.getOrDefault(0)
                 if (count <= 0) {
-                    // Stale start (e.g. the connection attempt failed before the
-                    // service received this intent): never leave an "active"
-                    // notification behind for zero sessions.
+                    // A startForegroundService() call always requires a
+                    // startForeground() within the timeout, even when there is
+                    // nothing to keep alive. Satisfy that contract with a brief
+                    // notification and then stop — otherwise Android kills the
+                    // app with RemoteServiceException.
+                    runCatching { startForeground(NOTIFICATION_ID, buildNotification(this, 0)) }
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     notificationManager().cancel(NOTIFICATION_ID)
                     stopSelf()
@@ -111,6 +114,13 @@ class SshService : Service() {
 
         /** Starts (or restarts) the foreground service for an active SSH session. */
         fun requestStart(context: Context) {
+            val count = runCatching {
+                SshConnectionManager.getInstance(context).getConnectedConnectionIds().size
+            }.getOrDefault(0)
+            if (count <= 0) {
+                sync(context)
+                return
+            }
             val intent = Intent(context, SshService::class.java).apply {
                 action = ACTION_START_FOREGROUND
             }

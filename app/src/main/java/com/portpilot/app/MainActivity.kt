@@ -2,6 +2,7 @@ package com.portpilot.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
@@ -10,14 +11,25 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.portpilot.app.service.WidgetLauncher
 import com.portpilot.app.ui.AppRoot
 import com.portpilot.app.ui.PortPilotTheme
+import com.portpilot.app.util.DebugFileLog
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Catch uncaught exceptions from background threads (e.g. port forwarding threads)
-        // so a tunnel thread failure doesn't crash the whole app.
-        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
-            // Log and swallow — app stays alive, tunnel simply stops
+        // so a tunnel thread failure doesn't crash the whole app. Main-thread crashes
+        // are recorded in the debug log and then handed to the normal handler.
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                DebugFileLog.log(
+                    "CRASH on thread '${thread.name}': ${throwable.stackTraceToString()}"
+                )
+            }
+            if (thread == Looper.getMainLooper().thread) {
+                previousHandler?.uncaughtException(thread, throwable)
+            }
+            // Background thread: log and swallow — app stays alive, tunnel simply stops
         }
         handleWidgetIntent(intent)
         setContent {

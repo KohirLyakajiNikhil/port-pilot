@@ -1,5 +1,15 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.10 (build 38) - latest-dev
+
+### Fixed
+
+- **Crash on connecting fixed** — connecting to a host could start the foreground service before the SSH session existed; on Android 12+ a foreground-service start that immediately stopped without posting its foreground notification makes the system kill the app. The service now starts only after a session is actually connected, and always satisfies the `startForeground()` contract even if it has to stop right away.
+- **Crash stack traces are written to the debug log** — uncaught main-thread crashes are recorded in `Documents/portpilot-debug.log` before the app exits, so any remaining crash can be diagnosed from the log without a PC. Background thread failures are still logged and contained so tunnels don't bring down the app.
+- Monitor metric tiles no longer rely on intrinsic row measuring (small layout robustness cleanup).
+
+---
+
 ## Port Pilot v1.9.9 (build 37) - latest-dev
 
 ### Added
