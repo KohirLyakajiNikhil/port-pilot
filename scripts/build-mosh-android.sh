@@ -29,6 +29,8 @@ CXX="$TOOLCHAIN/${TRIPLE}${API}-clang++"
 HOST=aarch64-unknown-linux-android
 export CC CXX
 export PATH="$TOOLCHAIN:$PATH"
+# OpenSSL's android targets locate the NDK toolchain through ANDROID_NDK_ROOT.
+export ANDROID_NDK_ROOT="$NDK"
 
 echo "== mosh-android spike: NDK=$NDK ABI=$ABI API=$API =="
 
