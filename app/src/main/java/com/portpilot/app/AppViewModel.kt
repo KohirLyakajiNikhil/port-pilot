@@ -22,6 +22,7 @@ import com.portpilot.app.data.MultiServerExecution
 import com.portpilot.app.data.MultiServerResult
 import com.portpilot.app.data.DockerContainer
 import com.portpilot.app.data.DockerImage
+import com.portpilot.app.data.DockerOperationResult
 import com.portpilot.app.data.AppSettings
 import com.portpilot.app.data.CommandHistoryEntry
 import com.portpilot.app.data.CommandHistoryRepository
@@ -1654,11 +1655,51 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         }
     }
 
+    private val _dockerBusy = MutableStateFlow(false)
+    val dockerBusy: StateFlow<Boolean> = _dockerBusy.asStateFlow()
+
+    private val _dockerResult = MutableStateFlow<DockerOperationResult?>(null)
+    val dockerResult: StateFlow<DockerOperationResult?> = _dockerResult.asStateFlow()
+
+    /**
+     * Runs a docker management command (start/stop/rm/rmi/…) and surfaces the
+     * real outcome on the Docker screen: exit status plus the server's own
+     * error text (e.g. "You cannot remove a running container"). The lists are
+     * refreshed afterwards so they reflect what actually happened.
+     */
     fun executeDockerCommand(connectionId: String, command: String) {
         val conn = _connections.value.firstOrNull { it.id == connectionId } ?: return
-        connectionManager.executeCommand(conn.id, command) { output ->
-            // Command executed, output goes to terminal
+        if (_dockerBusy.value) return
+        _dockerBusy.value = true
+        _dockerResult.value = null
+        viewModelScope.launch {
+            // Capture the real exit code: runCommand merges stdout/stderr, so
+            // ask the shell to print the status on its own final line.
+            val wrapped = "$command; echo \"__PORTPILOT_EXIT:\$?\""
+            val output = runCatching { executeCommandAwait(conn.id, wrapped) }
+                .getOrElse { e -> "Error: ${e.message ?: "command failed"}" }
+            var exitCode: Int? = null
+            val messageLines = mutableListOf<String>()
+            for (line in output.lines()) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("__PORTPILOT_EXIT:")) {
+                    exitCode = trimmed.removePrefix("__PORTPILOT_EXIT:").trim().toIntOrNull()
+                } else if (trimmed.isNotBlank()) {
+                    messageLines.add(trimmed)
+                }
+            }
+            val success = exitCode == 0
+            val text = messageLines.joinToString("\n").trim()
+                .ifBlank { if (success) "Done" else "Command failed (exit code ${exitCode ?: "?"})" }
+            _dockerBusy.value = false
+            _dockerResult.value = DockerOperationResult(command, success, text)
+            refreshDockerContainers(connectionId)
+            refreshDockerImages(connectionId)
         }
+    }
+
+    fun clearDockerResult() {
+        _dockerResult.value = null
     }
 
     private fun parseSize(sizeStr: String): Long {

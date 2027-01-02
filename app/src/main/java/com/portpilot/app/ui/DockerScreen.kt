@@ -9,11 +9,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
+import kotlinx.coroutines.delay
+import androidx.compose.ui.text.font.FontFamily
 import com.portpilot.app.data.DockerContainer
 import com.portpilot.app.data.DockerImage
+import com.portpilot.app.data.DockerOperationResult
 
 /**
  * Docker containers/images on the currently selected (connected) server.
@@ -33,6 +37,16 @@ fun DockerScreen(
     val isConnected = selected != null && connections.any { it.id == selected.id && it.isConnected }
     val containers by viewModel.dockerContainers.collectAsState()
     val images by viewModel.dockerImages.collectAsState()
+    val dockerBusy by viewModel.dockerBusy.collectAsState()
+    val dockerResult by viewModel.dockerResult.collectAsState()
+
+    // Auto-dismiss the last operation banner after a while.
+    LaunchedEffect(dockerResult) {
+        if (dockerResult != null) {
+            delay(8000)
+            viewModel.clearDockerResult()
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text(
@@ -52,11 +66,34 @@ fun DockerScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
+            var confirmTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+            confirmTarget?.let { (command, label) ->
+                AlertDialog(
+                    onDismissRequest = { confirmTarget = null },
+                    title = { Text(label) },
+                    text = { Text("This runs `$command` on ${conn.host}. This cannot be undone.") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                confirmTarget = null
+                                viewModel.executeDockerCommand(conn.id, command)
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) { Text("Run") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmTarget = null }) { Text("Cancel") }
+                    }
+                )
+            }
             DockerContent(
                 viewModel = viewModel,
                 connectionId = conn.id,
                 containers = containers,
-                images = images
+                images = images,
+                busy = dockerBusy,
+                result = dockerResult,
+                onConfirmDestructive = { command, label -> confirmTarget = command to label }
             )
         }
     }
@@ -67,9 +104,60 @@ private fun DockerContent(
     viewModel: AppViewModel,
     connectionId: String,
     containers: List<DockerContainer>,
-    images: List<DockerImage>
+    images: List<DockerImage>,
+    busy: Boolean,
+    result: DockerOperationResult?,
+    onConfirmDestructive: (command: String, label: String) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
+        if (busy) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Running command on the server…",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        result?.let { res ->
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (res.success) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    }
+                )
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = if (res.success) "Success" else "Command failed",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (res.success) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        }
+                    )
+                    if (res.output.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = res.output,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = if (res.success) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            },
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -163,18 +251,24 @@ private fun DockerContent(
                             ) {
                                 Button(
                                     onClick = { viewModel.executeDockerCommand(connectionId, "docker start ${container.id}") },
-                                    enabled = !container.status.contains("running")
+                                    enabled = !busy && !container.status.contains("running")
                                 ) {
                                     Text("Start")
                                 }
                                 Button(
                                     onClick = { viewModel.executeDockerCommand(connectionId, "docker stop ${container.id}") },
-                                    enabled = container.status.contains("running")
+                                    enabled = !busy && container.status.contains("running")
                                 ) {
                                     Text("Stop")
                                 }
                                 Button(
-                                    onClick = { viewModel.executeDockerCommand(connectionId, "docker rm ${container.id}") },
+                                    onClick = {
+                                        onConfirmDestructive(
+                                            "docker rm ${container.id}",
+                                            "Remove container ${container.name}?"
+                                        )
+                                    },
+                                    enabled = !busy,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.errorContainer,
                                         contentColor = MaterialTheme.colorScheme.onErrorContainer
@@ -236,7 +330,13 @@ private fun DockerContent(
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
-                                onClick = { viewModel.executeDockerCommand(connectionId, "docker rmi ${image.id}") },
+                                onClick = {
+                                    onConfirmDestructive(
+                                        "docker rmi ${image.id}",
+                                        "Remove image ${image.repository}:${image.tag}?"
+                                    )
+                                },
+                                enabled = !busy,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer

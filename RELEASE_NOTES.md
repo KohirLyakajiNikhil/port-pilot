@@ -1,5 +1,13 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.10.2 (build 44) - latest-dev
+
+### Fixed
+
+- **Docker Start/Stop/Remove now actually report what happened** — the buttons previously ran the command and threw the result away: no toast, no list update, and `docker rm` on a running container failed silently. Every docker operation now runs with an explicit exit-code check, shows a success/error banner with the server's own message (e.g. "You cannot remove a running container"), disables the buttons while the command runs, auto-refreshes the container and image lists afterwards, and asks for confirmation before destructive actions (Remove container / Remove image).
+
+---
+
 ## Port Pilot v1.10.1 (build 43) - latest-dev
 
 ### Fixed

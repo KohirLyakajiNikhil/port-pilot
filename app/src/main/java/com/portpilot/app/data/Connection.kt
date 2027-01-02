@@ -230,6 +230,13 @@ data class DockerContainer(
     val createdAt: Long = 0
 )
 
+data class DockerOperationResult(
+    val command: String,
+    val success: Boolean,
+    val output: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 data class DockerImage(
     val id: String,
     val repository: String,
