@@ -57,8 +57,8 @@ if [ ! -f "$PREFIX/lib/libcrypto.a" ]; then
 fi
 
 # ---------------------------------------------------------------- protobuf
-PROTOBUF_VER=21.12
-fetch "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOBUF_VER/protobuf-cpp-$PROTOBUF_VER.tar.gz" "protobuf-$PROTOBUF_VER"
+PROTOBUF_VER=3.21.12
+fetch "https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protobuf-cpp-$PROTOBUF_VER.tar.gz" "protobuf-$PROTOBUF_VER"
 if [ ! -f "$PREFIX/lib/libprotobuf.a" ]; then
   echo "-- building protobuf $PROTOBUF_VER"
   cmake -S "$WORK/protobuf-$PROTOBUF_VER" -B "$WORK/protobuf-build" \
