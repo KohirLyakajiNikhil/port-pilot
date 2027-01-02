@@ -41,6 +41,9 @@ fun AppRoot() {
     val selectedConnection by viewModel.selectedConnection.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val pendingHostKey by viewModel.pendingHostKey.collectAsState()
+    val connectingIds by viewModel.connectingIds.collectAsState()
+    val reconnectingIds by viewModel.reconnectingIds.collectAsState()
+    val connectionErrors by viewModel.connectionErrors.collectAsState()
 
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -162,6 +165,9 @@ fun AppRoot() {
                 AppScreen.Connections -> ConnectionsScreen(
                     connections = connections,
                     isLoading = isLoading,
+                    connectingIds = connectingIds,
+                    reconnectingIds = reconnectingIds,
+                    connectionErrors = connectionErrors,
                     onConnect = { conn -> viewModel.connect(conn) },
                     onDisconnect = { conn -> viewModel.disconnect(conn.id) },
                     onEdit = { conn ->
@@ -544,6 +550,9 @@ fun ConnectionsScreen(
     onEdit: (Connection) -> Unit,
     onDelete: (String) -> Unit,
     onQuickConnect: () -> Unit,
+    connectingIds: Set<String> = emptySet(),
+    reconnectingIds: Set<String> = emptySet(),
+    connectionErrors: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     var deleteTarget by remember { mutableStateOf<Connection?>(null) }
@@ -643,18 +652,29 @@ fun ConnectionsScreen(
 
         items(items = visibleConnections, key = { it.id }) { connection ->
             val isConnected = connection.isConnected
+            val isReconnecting = !isConnected && connection.id in reconnectingIds
+            val isConnecting = !isConnected && !isReconnecting && connection.id in connectingIds
+            val isBusy = isConnecting || isReconnecting
+            val busyLabel = if (isReconnecting) "Reconnecting…" else "Connecting…"
+            val error = if (!isConnected && !isBusy) connectionErrors[connection.id] else null
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isConnected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
+                    containerColor = when {
+                        isConnected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        isBusy -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                        else -> MaterialTheme.colorScheme.surface
                     }
                 ),
-                elevation = CardDefaults.cardElevation(defaultElevation = if (isConnected) 3.dp else 1.dp)
+                elevation = CardDefaults.cardElevation(
+                    defaultElevation = when {
+                        isConnected -> 3.dp
+                        isBusy -> 2.dp
+                        else -> 1.dp
+                    }
+                )
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -664,14 +684,22 @@ fun ConnectionsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
-                        Icon(
-                            painter = painterResource(
-                                if (isConnected) R.drawable.ic_check_circle else R.drawable.ic_circle
-                            ),
-                            contentDescription = if (isConnected) "Connected" else "Disconnected",
-                            tint = if (isConnected) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(
+                                    if (isConnected) R.drawable.ic_check_circle else R.drawable.ic_circle
+                                ),
+                                contentDescription = if (isConnected) "Connected" else "Disconnected",
+                                tint = if (isConnected) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -685,24 +713,51 @@ fun ConnectionsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
+                    if (isBusy) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = busyLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (error != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Connection failed: $error",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isConnected) {
-                            Button(
-                                onClick = { onDisconnect(connection) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError
-                                )
-                            ) {
-                                Text("Disconnect")
+                        when {
+                            isConnected -> {
+                                Button(
+                                    onClick = { onDisconnect(connection) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    )
+                                ) {
+                                    Text("Disconnect")
+                                }
                             }
-                        } else {
-                            Button(onClick = { onConnect(connection) }) {
-                                Text("Connect")
+                            isBusy -> {
+                                OutlinedButton(onClick = { onDisconnect(connection) }) {
+                                    Text("Cancel")
+                                }
+                            }
+                            else -> {
+                                Button(onClick = { onConnect(connection) }) {
+                                    Text("Connect")
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.weight(1f))

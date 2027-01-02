@@ -94,6 +94,45 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     private val _status = MutableStateFlow<ConnectionStatus?>(null)
     val status: StateFlow<ConnectionStatus?> = _status.asStateFlow()
 
+    // Per-host progress so lists and the terminal can show an immediate
+    // intermediate state instead of looking idle until the attempt finishes.
+    private val _connectingIds = MutableStateFlow<Set<String>>(emptySet())
+    val connectingIds: StateFlow<Set<String>> = _connectingIds.asStateFlow()
+
+    private val _reconnectingIds = MutableStateFlow<Set<String>>(emptySet())
+    val reconnectingIds: StateFlow<Set<String>> = _reconnectingIds.asStateFlow()
+
+    private val _connectionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val connectionErrors: StateFlow<Map<String, String>> = _connectionErrors.asStateFlow()
+
+    private fun markConnecting(id: String) {
+        _connectionErrors.value = _connectionErrors.value - id
+        _reconnectingIds.value = _reconnectingIds.value - id
+        _connectingIds.value = _connectingIds.value + id
+    }
+
+    private fun markReconnecting(id: String) {
+        _connectionErrors.value = _connectionErrors.value - id
+        _connectingIds.value = _connectingIds.value - id
+        _reconnectingIds.value = _reconnectingIds.value + id
+    }
+
+    private fun finishConnecting(id: String, error: String? = null) {
+        _connectingIds.value = _connectingIds.value - id
+        _reconnectingIds.value = _reconnectingIds.value - id
+        _connectionErrors.value = if (error.isNullOrBlank()) {
+            _connectionErrors.value - id
+        } else {
+            _connectionErrors.value + (id to error)
+        }
+    }
+
+    private fun clearConnectingState(id: String) {
+        _connectingIds.value = _connectingIds.value - id
+        _reconnectingIds.value = _reconnectingIds.value - id
+        _connectionErrors.value = _connectionErrors.value - id
+    }
+
     private val _pendingHostKey = MutableStateFlow<PendingHostKey?>(null)
     val pendingHostKey: StateFlow<PendingHostKey?> = _pendingHostKey.asStateFlow()
 
@@ -251,6 +290,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             try {
                 if (existing != null) {
                     reconnectJobs.remove(toSave.id)?.cancel()
+                    clearConnectingState(toSave.id)
                     closeShell(toSave.id)
                     connectionManager.disconnect(toSave.id)
                     SshService.sync(appContext)
@@ -282,6 +322,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     fun deleteConnection(id: String) {
         reconnectJobs.remove(id)?.cancel()
+        clearConnectingState(id)
         closeShell(id)
         viewModelScope.launch {
             connectionManager.disconnect(id)
@@ -316,6 +357,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         _pendingHostKey.value = null
         _selectedConnection.value = connection
         _status.value = ConnectionStatus(connection.id, false, "connecting")
+        markConnecting(connection.id)
         _tunnelError.value = null
         _tunnels.value = emptyList()
         resetSftpState()
@@ -324,6 +366,21 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             if (status.pendingHostKey != null) {
                 _pendingHostKey.value = status.pendingHostKey
             }
+            if (status.isConnected) {
+                // Optimistically mark the host connected so the card does not
+                // flash back to "Connect" while the list reloads.
+                _connections.value = _connections.value.map { conn ->
+                    if (conn.id == connection.id) conn.copy(isConnected = true) else conn
+                }
+            }
+            finishConnecting(
+                connection.id,
+                if (status.isConnected || status.pendingHostKey != null) {
+                    null
+                } else {
+                    status.errorMessage?.takeIf { it.isNotBlank() } ?: "Connection failed"
+                }
+            )
             loadConnections()
             if (status.isConnected) startForegroundService()
             SshService.sync(appContext)
@@ -416,6 +473,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     fun disconnect(connectionId: String? = null) {
         val id = connectionId ?: _selectedConnection.value?.id ?: return
         reconnectJobs.remove(id)?.cancel()
+        clearConnectingState(id)
         closeShell(id)
         connectionManager.disconnect(id)
         SshService.sync(appContext)
@@ -602,6 +660,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 delay(3000)
                 if (connectionManager.isConnectionAlive(connection.id)) continue
 
+                markReconnecting(connection.id)
                 appendTerminal(listOf("", "— Connection lost. Reconnecting… —"))
                 terminalSessions[connection.id]?.let { session ->
                     // Keep the terminal tab and its scrollback; only the remote
@@ -628,6 +687,10 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                     if (result?.isConnected == true) {
                         _status.value = result
                         _pendingHostKey.value = null
+                        finishConnecting(connection.id)
+                        _connections.value = _connections.value.map { conn ->
+                            if (conn.id == connection.id) conn.copy(isConnected = true) else conn
+                        }
                         appendTerminal(
                             listOf("", "— Reconnected to ${connection.username}@${connection.host}:${connection.port} —")
                         )
@@ -646,6 +709,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                     }
                 }
                 if (!reconnected) {
+                    finishConnecting(connection.id, "Auto-reconnect failed after $maxAttempts attempts")
                     _status.value = ConnectionStatus(
                         connectionId = connection.id,
                         isConnected = false,
@@ -689,6 +753,9 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             _connections.value = emptyList()
             _selectedConnection.value = null
             _status.value = null
+            _connectingIds.value = emptySet()
+            _reconnectingIds.value = emptySet()
+            _connectionErrors.value = emptyMap()
             _pendingHostKey.value = null
             _terminalHistory.value = emptyList()
             _snippets.value = emptyList()

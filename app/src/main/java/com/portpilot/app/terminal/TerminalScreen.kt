@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -111,6 +112,10 @@ fun TerminalScreen(
     val sessions by viewModel.terminalSessionsState.collectAsState()
     val activeSession by viewModel.activeTerminalSession.collectAsState()
     val allConnections by viewModel.connections.collectAsState()
+    val connectingIds by viewModel.connectingIds.collectAsState()
+    val reconnectingIds by viewModel.reconnectingIds.collectAsState()
+    val connectionErrors by viewModel.connectionErrors.collectAsState()
+    val selectedConnection by viewModel.selectedConnection.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -123,6 +128,28 @@ fun TerminalScreen(
     val sessionConnection = session?.connectionId?.let { id -> allConnections.firstOrNull { it.id == id } }
     val currentConnection = sessionConnection ?: connection
     val sessionConnected = session != null && viewModel.isConnected(session.connectionId)
+
+    // The host whose status the bottom-left indicator should reflect: the
+    // displayed terminal's host if there is a session, otherwise the host the
+    // user just tapped Connect on (which is still connecting).
+    val statusConnectionId = session?.connectionId ?: connection?.id ?: selectedConnection?.id
+    val statusConnection = when {
+        statusConnectionId == null -> null
+        currentConnection?.id == statusConnectionId -> currentConnection
+        connection?.id == statusConnectionId -> connection
+        else -> allConnections.firstOrNull { it.id == statusConnectionId }
+            ?: selectedConnection?.takeIf { it.id == statusConnectionId }
+    }
+    val statusConnecting = statusConnectionId != null && statusConnectionId in connectingIds
+    val statusReconnecting = statusConnectionId != null && !statusConnecting &&
+        statusConnectionId in reconnectingIds
+    val statusBusy = statusConnecting || statusReconnecting
+    val statusError = if (statusConnectionId != null && !sessionConnected && !statusBusy) {
+        connectionErrors[statusConnectionId]
+    } else {
+        null
+    }
+    val shellStarting = session != null && sessionConnected && !shellStarted
 
     fun fontSizeFor(setting: String): Float = when (setting) {
         "Small" -> 12f
@@ -607,26 +634,73 @@ fun TerminalScreen(
 
             if (session == null) {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text(
-                        text = "No open terminal session",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    if (connection != null && isConnected) {
-                        Button(onClick = { viewModel.ensureTerminalShell(connection.id) }) {
-                            Text("Open terminal")
+                    when {
+                        statusBusy -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(36.dp),
+                                strokeWidth = 3.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = if (statusReconnecting) {
+                                    "Reconnecting…"
+                                } else {
+                                    "Connecting to ${statusConnection?.name ?: statusConnection?.host ?: "host"}…"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = statusConnection?.let { "${it.username}@${it.host}:${it.port}" }.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
                         }
-                    } else {
-                        Text(
-                            text = "Connect to a host to start a shell",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        statusError != null -> {
+                            Text(
+                                text = "Connection failed",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = statusError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        connection != null && isConnected -> {
+                            Text(
+                                text = "No open terminal session",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(onClick = { viewModel.ensureTerminalShell(connection.id) }) {
+                                Text("Open terminal")
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = "No open terminal session",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Connect to a host to start a shell",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -856,18 +930,65 @@ fun TerminalScreen(
         // action row: on narrow phones a single row pushed SNIP/HIST/keyboard
         // off-screen where they could not be tapped.
         Column(modifier = Modifier.fillMaxWidth()) {
+            val statusText: String
+            val statusColor: androidx.compose.ui.graphics.Color
+            val statusSpinner: Boolean
+            when {
+                statusReconnecting -> {
+                    statusText = "Reconnecting…"
+                    statusColor = MaterialTheme.colorScheme.tertiary
+                    statusSpinner = true
+                }
+                statusConnecting -> {
+                    statusText = "Connecting…"
+                    statusColor = MaterialTheme.colorScheme.primary
+                    statusSpinner = true
+                }
+                shellStarting -> {
+                    statusText = "Starting shell…"
+                    statusColor = MaterialTheme.colorScheme.primary
+                    statusSpinner = true
+                }
+                shellStarted -> {
+                    statusText = "● ${settings.defaultTerminalType}"
+                    statusColor = MaterialTheme.colorScheme.primary
+                    statusSpinner = false
+                }
+                statusError != null -> {
+                    statusText = "● Connection failed — $statusError"
+                    statusColor = MaterialTheme.colorScheme.error
+                    statusSpinner = false
+                }
+                else -> {
+                    statusText = "● Not connected"
+                    statusColor = MaterialTheme.colorScheme.error
+                    statusSpinner = false
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (shellStarted) "● ${settings.defaultTerminalType}" else "● Not connected",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (shellStarted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (statusSpinner) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.5.dp,
+                            color = statusColor
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "$gridLabel  •  ${fontSize.toInt()}pt",

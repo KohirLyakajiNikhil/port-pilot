@@ -1,5 +1,16 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.13 (build 41) - latest-dev
+
+### Added
+
+- **Clear intermediate connection status** — tapping Connect now gives immediate feedback instead of looking idle until the attempt finishes:
+  - **Hosts**: the host card switches to a highlighted "Connecting…" state with a spinner and a **Cancel** button (plus "Reconnecting…" for automatic reconnects). If an attempt fails, the card shows the actual failure reason (`Connection failed: …`) until you retry or edit the host.
+  - **Terminal**: the bottom-left status shows **Connecting…** / **Reconnecting…** / **Starting shell…** with a small spinner before changing to the connected terminal type. While there is no session yet, the terminal area shows a centered spinner with "Connecting to <host>…", the target user@host:port, or the actual failure reason if the attempt fails.
+  - Auto-reconnect now shows its progress per host as well, and cancelling an in-flight connection (Cancel / Disconnect / deleting or editing the host) clears the state immediately.
+
+---
+
 ## Port Pilot v1.9.12 (build 40) - latest-dev
 
 ### Fixed
