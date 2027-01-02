@@ -57,15 +57,30 @@ implementation of SSP.
   (tmux/screen hints), which we partially have (auto-reconnect). Doesn't survive network
   switches mid-session. **Not a substitute, but already shipped.**
 
-## Recommendation
+## Phase 0 result: PASSED (2027-01-02)
 
-Pursue **Option A** as a phased project, after the current release ships:
+`scripts/build-mosh-android.sh` + `.github/workflows/mosh-spike.yml` (manual dispatch)
+cross-compile **mosh-client 1.4.0 for aarch64** in CI. Verified output:
 
-1. **Phase 0 (1–2 days):** CI spike — NDK build of mosh aarch64 binary in a workflow,
-   artifact only. Kill/continue gate.
-2. **Phase 1 (1 week):** exec-bundle + PTY bridge, connect to a test server behind a
-   feature flag (Settings → Advanced), collect on-device feedback.
-3. **Phase 2 (1–2 weeks):** UI polish (per-host "Use Mosh" toggle, server-capability
-   detection, fallback to SSH), sync/prediction tuning, Play-grade QA on flaky networks.
+```
+ELF 64-bit LSB pie executable, ARM aarch64, interpreter /system/bin/linker64,
+for Android 26, built by NDK r30 — 12.3 MB unstripped (strip → ~4 MB)
+```
 
-Decision point: run Phase 0 and gate the rest of the investment on its result.
+Recipe notes (all captured in the script):
+- OpenSSL `android-arm64` target requires `ANDROID_NDK_ROOT` exported (it otherwise
+  looks for the removed gcc wrappers).
+- protobuf 3.21.12 cross-built via CMake toolchain file; host `protoc` (apt) generates
+  mosh's messages. The GitHub release tarball is named `protobuf-cpp-3.21.12.tar.gz`
+  (not `protobuf-cpp-21.12…`).
+- ncurses 6.4 widec: headers land in `include/ncursesw/` (flatten for mosh's plain
+  `<curses.h>`), the termlib is `libtinfow` (alias to `libtinfo`), and
+  `install.libs install.includes` is the safe install target (full `make install`
+  strips cross binaries with the host `strip` and fails).
+- mosh needs `-llog` at link time (protobuf's default log handler uses
+  `__android_log_write`).
+- The continuation gate is OPEN: the remaining plan is Phase 1 (exec-bundle via
+  jniLibs + PTY bridge into TerminalModel behind a per-host "Use Mosh" toggle,
+  bootstrap via our sshj `executeCommand`: `mosh-server new` → parse
+  `MOSH CONNECT <port> <key>` → spawn mosh-client with `MOSH_KEY`) and Phase 2
+  (fallback to SSH, flaky-network QA, size/battery tuning).
