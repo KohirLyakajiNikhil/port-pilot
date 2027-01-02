@@ -132,21 +132,32 @@ private suspend fun AppViewModel.awaitDownloadDirectory(remotePath: String, loca
         }
     }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SftpScreen(
-    connection: Connection?,
-    isConnected: Boolean,
     viewModel: AppViewModel,
     modifier: Modifier = Modifier
 ) {
+    val connections by viewModel.connections.collectAsState()
+    val sftpConnectionId by viewModel.sftpConnectionId.collectAsState()
+    val connectedServers = connections.filter { viewModel.isConnected(it.id) }
+    val activeServer = connectedServers.firstOrNull { it.id == sftpConnectionId }
+        ?: connectedServers.firstOrNull()
+
+    LaunchedEffect(activeServer?.id, connectedServers.map { it.id }) {
+        if (activeServer != null) {
+            runCatching { viewModel.ensureSftpLoaded() }
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
-        // Guard against crashes when opened without an active SSH connection.
-        // Use if/else (not early return) for Compose slot-table stability.
-        if (connection == null || !isConnected) {
+        if (connectedServers.isEmpty() || activeServer == null) {
             EmptySftpState("Connect to a server to browse files")
         } else {
             SftpConnectedContent(
                 viewModel = viewModel,
+                activeServer = activeServer,
+                connectedServers = connectedServers,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -154,9 +165,12 @@ fun SftpScreen(
 }
 
 /** Connected SFTP content — extracted to a separate composable for slot-table stability. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SftpConnectedContent(
     viewModel: AppViewModel,
+    activeServer: Connection,
+    connectedServers: List<Connection>,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.sftpState.collectAsState()
@@ -172,6 +186,9 @@ private fun SftpConnectedContent(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var editTarget by remember { mutableStateOf<SftpFile?>(null) }
+    var serverMenuExpanded by remember { mutableStateOf(false) }
+    var copyDialogOpen by remember { mutableStateOf(false) }
+    var copyFiles by remember { mutableStateOf<List<SftpFile>>(emptyList()) }
 
     LaunchedEffect(state.path) {
         runCatching {
@@ -179,12 +196,14 @@ private fun SftpConnectedContent(
         }
     }
 
-    LaunchedEffect(viewModel.selectedConnection.value?.id, viewModel.isConnected(viewModel.selectedConnection.value?.id ?: "")) {
-        val conn = viewModel.selectedConnection.value
-        if (conn != null && viewModel.isConnected(conn.id)) {
-            runCatching {
-                viewModel.ensureSftpLoaded()
-            }
+    // Reset stale selection/path only when the SFTP server actually changes.
+    var lastServerId by remember { mutableStateOf(activeServer.id) }
+    LaunchedEffect(activeServer.id) {
+        if (lastServerId != activeServer.id) {
+            lastServerId = activeServer.id
+            selectedFiles = emptySet()
+            pathDraft = "/"
+            copyDialogOpen = false
         }
     }
 
@@ -421,15 +440,69 @@ private fun SftpConnectedContent(
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "SFTP File Browser",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.fillMaxWidth()
-            )
+            ExposedDropdownMenuBox(
+                expanded = serverMenuExpanded,
+                onExpandedChange = { serverMenuExpanded = it },
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedTextField(
+                    value = "${activeServer.name} · ${activeServer.username}@${activeServer.host}",
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = true,
+                    label = { Text("Server") },
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = serverMenuExpanded)
+                    },
+                    colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+                    modifier = Modifier
+                        .menuAnchor()
+                        .fillMaxWidth()
+                )
+                ExposedDropdownMenu(
+                    expanded = serverMenuExpanded,
+                    onDismissRequest = { serverMenuExpanded = false }
+                ) {
+                    connectedServers.forEach { conn ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(conn.name)
+                                    Text(
+                                        text = "${conn.username}@${conn.host}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                if (conn.id == activeServer.id) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_check_circle),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            },
+                            onClick = {
+                                serverMenuExpanded = false
+                                if (conn.id != activeServer.id) {
+                                    selectedFiles = emptySet()
+                                    copyDialogOpen = false
+                                    editTarget = null
+                                    renameTarget = null
+                                    runCatching { viewModel.selectSftpConnection(conn.id) }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
         }
         HorizontalDivider()
 
@@ -475,6 +548,22 @@ private fun SftpConnectedContent(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Download")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            copyFiles = selectedFileObjects()
+                            copyDialogOpen = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_content_copy),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy to…")
                     }
                     OutlinedButton(
                         onClick = {
@@ -815,6 +904,17 @@ private fun SftpConnectedContent(
                 transfers = transfers
             )
         }
+    }
+
+    if (copyDialogOpen && copyFiles.isNotEmpty()) {
+        CopyToServerDialog(
+            sourceServer = activeServer,
+            connectedServers = connectedServers,
+            files = copyFiles,
+            viewModel = viewModel,
+            onCopyStarted = { clearSelection() },
+            onDismiss = { copyDialogOpen = false }
+        )
     }
 
     editTarget?.let { file ->
@@ -1193,4 +1293,175 @@ private fun formatSize(bytes: Long): String = when {
     bytes < 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
     bytes < 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     else -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+}
+
+/**
+ * Copy selected remote files/folders to another connected server (or another
+ * folder on the same server). Lets the user pick the destination host and
+ * edit the destination directory, which is pre-filled with that host's home.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CopyToServerDialog(
+    sourceServer: Connection,
+    connectedServers: List<Connection>,
+    files: List<SftpFile>,
+    viewModel: AppViewModel,
+    onCopyStarted: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var destServerId by remember {
+        mutableStateOf((connectedServers.firstOrNull { it.id != sourceServer.id } ?: sourceServer).id)
+    }
+    val destServer = connectedServers.firstOrNull { it.id == destServerId }
+        ?: connectedServers.firstOrNull { it.id != sourceServer.id }
+        ?: sourceServer
+    var destPath by remember { mutableStateOf("") }
+    var loadingPath by remember { mutableStateOf(true) }
+    var expanded by remember { mutableStateOf(false) }
+    var copying by remember { mutableStateOf(false) }
+    var homeRequest by remember { mutableStateOf(0) }
+
+    LaunchedEffect(destServer.id) {
+        val request = ++homeRequest
+        loadingPath = true
+        viewModel.resolveRemoteHome(destServer.id) { home ->
+            if (request == homeRequest) {
+                destPath = home
+                loadingPath = false
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!copying) onDismiss() },
+        title = {
+            Text(if (files.size == 1) "Copy “${files.first().name}”" else "Copy ${files.size} items")
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "From ${sourceServer.name}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ExposedDropdownMenuBox(
+                    expanded = expanded,
+                    onExpandedChange = { if (!copying) expanded = it },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = "${destServer.name} · ${destServer.username}@${destServer.host}",
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        enabled = !copying,
+                        label = { Text("Destination server") },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+                        },
+                        colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+                        modifier = Modifier
+                            .menuAnchor()
+                            .fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false }
+                    ) {
+                        connectedServers.forEach { conn ->
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(conn.name)
+                                        Text(
+                                            text = "${conn.username}@${conn.host}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    if (conn.id == destServer.id) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_check_circle),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    expanded = false
+                                    destServerId = conn.id
+                                }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = destPath,
+                    onValueChange = { destPath = it },
+                    singleLine = true,
+                    enabled = !copying,
+                    label = { Text("Destination folder") },
+                    supportingText = {
+                        Text(
+                            if (loadingPath) "Resolving home folder…"
+                            else "Existing files with the same name are overwritten"
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !copying && !loadingPath && destPath.isNotBlank(),
+                onClick = {
+                    copying = true
+                    val dest = destServer
+                    val path = destPath.trim().ifBlank { "/" }
+                    onCopyStarted()
+                    Toast.makeText(
+                        context,
+                        "Copying ${files.size} item(s) to ${dest.name}…",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    viewModel.copySftpFiles(
+                        sourceConnectionId = sourceServer.id,
+                        destinationConnectionId = dest.id,
+                        files = files,
+                        destinationDir = path
+                    ) { result ->
+                        copying = false
+                        onDismiss()
+                        result.onSuccess { copied ->
+                            Toast.makeText(
+                                context,
+                                "Copied $copied file(s) to ${dest.name}:$path",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }.onFailure { error ->
+                            Toast.makeText(
+                                context,
+                                "Copy failed: ${error.message ?: "unknown error"}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            ) {
+                Text(if (copying) "Copying…" else "Copy")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !copying) {
+                Text("Cancel")
+            }
+        }
+    )
 }

@@ -192,12 +192,17 @@ fun MultiServerScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            LazyColumn(
-                                modifier = Modifier.fillMaxWidth().height(120.dp)
-                            ) {
-                                items(exec.results) { result ->
+                            if (exec.results.isEmpty() && exec.status == MultiServerExecution.MultiServerStatus.RUNNING) {
+                                Text(
+                                    text = "Running…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                exec.results.forEachIndexed { index, result ->
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
@@ -216,14 +221,16 @@ fun MultiServerScreen(
                                         )
                                     }
                                     Text(
-                                        text = result.output.take(200),
+                                        text = result.output.take(4000),
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
                                         ),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                                     )
-                                    Divider()
+                                    if (index < exec.results.lastIndex) {
+                                        HorizontalDivider()
+                                    }
                                 }
                             }
                         }

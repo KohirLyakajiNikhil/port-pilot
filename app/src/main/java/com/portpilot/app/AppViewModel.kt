@@ -13,6 +13,7 @@ import com.portpilot.app.data.HostKeyRepository
 import com.portpilot.app.data.PendingHostKey
 import com.portpilot.app.data.ServerStats
 import com.portpilot.app.data.ServiceStatus
+import com.portpilot.app.data.SftpFile
 import com.portpilot.app.data.SftpUiState
 import com.portpilot.app.data.Snippet
 import com.portpilot.app.data.SnippetExecution
@@ -41,14 +42,18 @@ import com.portpilot.app.terminal.TERMINAL_ROWS
 import com.portpilot.app.terminal.TerminalModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 
+import java.io.File
 import java.util.UUID
 import android.content.Intent
 
@@ -126,6 +131,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     private val _sftpState = MutableStateFlow(SftpUiState())
     val sftpState: StateFlow<SftpUiState> = _sftpState.asStateFlow()
+
+    // Files tab has its own explicit server selection, independent of which
+    // host was last selected/connected on the Hosts or Terminal screens.
+    private val _sftpConnectionId = MutableStateFlow<String?>(null)
+    val sftpConnectionId: StateFlow<String?> = _sftpConnectionId.asStateFlow()
 
     private val _transferState = MutableStateFlow<List<TransferItem>>(emptyList())
     val transferState: StateFlow<List<TransferItem>> = _transferState.asStateFlow()
@@ -706,23 +716,63 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     // ------------------------------------------------------------------ SFTP
 
-    /** First load resolves the user's home directory; later calls reload the current path. */
-    fun ensureSftpLoaded() {
-        val conn = _selectedConnection.value ?: return
+    /**
+     * Active SFTP target. SFTP has its own explicit server selection so that
+     * opening the Files tab never depends on whichever host happened to be
+     * selected or connected last elsewhere. Falls back to the selected or
+     * first live connection only when the chosen target is gone.
+     */
+    private fun activeSftpConnection(): Connection? {
+        val requestedId = _sftpConnectionId.value
+        val requested = requestedId?.let { id -> _connections.value.firstOrNull { it.id == id } }
+        if (requested != null && connectionManager.isConnected(requested.id)) return requested
+        val fallback = _selectedConnection.value?.takeIf { connectionManager.isConnected(it.id) }
+            ?: _connections.value.firstOrNull { connectionManager.isConnected(it.id) }
+        if (fallback != null) _sftpConnectionId.value = fallback.id
+        return fallback
+    }
+
+    /** Explicitly switches the Files tab to [connectionId]. */
+    fun selectSftpConnection(connectionId: String) {
+        val conn = _connections.value.firstOrNull { it.id == connectionId } ?: return
         if (!connectionManager.isConnected(conn.id)) return
-        if (sftpInitializedConnectionId == conn.id) {
-            refreshSftp(_sftpState.value.path)
+        if (_sftpConnectionId.value == connectionId && sftpInitializedConnectionId == connectionId) return
+        sftpRequestId++
+        sftpInitializedConnectionId = connectionId
+        _sftpConnectionId.value = connectionId
+        _sftpState.value = SftpUiState(path = "/", isLoading = true)
+        openSftpHome()
+    }
+
+    /** Resolves the login home directory of any connected host (for Copy to server). */
+    fun resolveRemoteHome(connectionId: String, callback: (String) -> Unit) {
+        if (!connectionManager.isConnected(connectionId)) {
+            callback("/")
             return
         }
+        connectionManager.resolveSftpHome(connectionId) { home ->
+            callback(normalizeSftpPath(home ?: "/"))
+        }
+    }
+
+    /** First load resolves the user's home directory; later calls reload the current path. */
+    fun ensureSftpLoaded() {
+        val conn = activeSftpConnection() ?: return
+        if (sftpInitializedConnectionId == conn.id) {
+            // Do not cancel an in-flight home/listing request triggered just now.
+            if (!_sftpState.value.isLoading) refreshSftp(_sftpState.value.path)
+            return
+        }
+        _sftpConnectionId.value = conn.id
         sftpInitializedConnectionId = conn.id
         openSftpHome()
     }
 
     /** Navigates the SFTP browser to the logged-in user's home directory. */
     fun openSftpHome() {
-        val conn = _selectedConnection.value
+        val conn = activeSftpConnection()
         val requestId = ++sftpRequestId
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        if (conn == null) {
             _sftpState.value = SftpUiState(path = "/", error = "Not connected")
             return
         }
@@ -736,10 +786,10 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     fun refreshSftp(path: String) {
         val normalized = normalizeSftpPath(path)
-        val conn = _selectedConnection.value
+        val conn = activeSftpConnection()
         val requestId = ++sftpRequestId
 
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        if (conn == null) {
             _sftpState.value = SftpUiState(path = normalized, error = "Not connected")
             return
         }
@@ -767,8 +817,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun mkdir(path: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(false)
             return
         }
@@ -779,8 +829,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun uploadFile(localPath: String, remotePath: String, callback: (Result<Unit>) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
@@ -791,8 +841,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun readRemoteTextFile(remotePath: String, callback: (Result<String>) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
@@ -805,8 +855,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun writeRemoteTextFile(remotePath: String, content: String, callback: (Result<Unit>) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
@@ -817,8 +867,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     /** Recursively uploads a local directory tree into [remoteDirPath]. */
     fun uploadDirectory(localDirPath: String, remoteDirPath: String, callback: (Result<Int>) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
@@ -830,8 +880,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     /** Recursively downloads the remote directory into [localDirPath]. */
     fun downloadDirectory(remoteDirPath: String, localDirPath: String, callback: (Result<Int>) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
@@ -841,8 +891,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun downloadFile(remotePath: String, localPath: String, callback: (Result<Unit>) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
@@ -852,8 +902,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun renameFile(oldPath: String, newPath: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(false)
             return
         }
@@ -864,8 +914,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun deleteFile(path: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(false)
             return
         }
@@ -876,8 +926,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun deleteFiles(paths: List<String>, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(false)
             return
         }
@@ -906,14 +956,121 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     }
 
     fun chmodFile(path: String, permissions: String, callback: (Boolean) -> Unit) {
-        val conn = _selectedConnection.value
-        if (conn == null || !connectionManager.isConnected(conn.id)) {
+        val conn = activeSftpConnection()
+        if (conn == null) {
             callback(false)
             return
         }
         connectionManager.chmod(conn.id, path, permissions) { ok ->
             if (ok) refreshSftp(_sftpState.value.path)
             callback(ok)
+        }
+    }
+
+    // ---- Server-to-server copy (staged through app cache) -----------------
+
+    private suspend fun awaitDownloadFile(connectionId: String, remotePath: String, localPath: String): Result<Unit> =
+        suspendCancellableCoroutine { cont ->
+            connectionManager.download(connectionId, remotePath, localPath) { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+        }
+
+    private suspend fun awaitUploadFile(connectionId: String, localPath: String, remotePath: String): Result<Unit> =
+        suspendCancellableCoroutine { cont ->
+            connectionManager.upload(connectionId, localPath, remotePath) { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+        }
+
+    private suspend fun awaitDownloadDirectory(connectionId: String, remotePath: String, localPath: String): Result<Int> =
+        suspendCancellableCoroutine { cont ->
+            connectionManager.downloadDirectory(connectionId, remotePath, localPath) { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+        }
+
+    private suspend fun awaitUploadDirectory(connectionId: String, localDirPath: String, remoteDirPath: String): Result<Int> =
+        suspendCancellableCoroutine { cont ->
+            connectionManager.uploadDirectory(connectionId, localDirPath, remoteDirPath) { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+        }
+
+    /**
+     * Copies selected remote files/folders from [sourceConnectionId] into
+     * [destinationDir] on [destinationConnectionId]. Everything is streamed
+     * to a temporary cache directory on the phone and then uploaded, so it
+     * works between any two connected servers (and to another folder on the
+     * same server). Existing files with the same name are overwritten.
+     *
+     * Calls back with the number of files copied, or a failure carrying the
+     * first real server error.
+     */
+    fun copySftpFiles(
+        sourceConnectionId: String,
+        destinationConnectionId: String,
+        files: List<SftpFile>,
+        destinationDir: String,
+        callback: (Result<Int>) -> Unit
+    ) {
+        if (files.isEmpty()) {
+            callback(Result.success(0))
+            return
+        }
+        if (!connectionManager.isConnected(sourceConnectionId) ||
+            !connectionManager.isConnected(destinationConnectionId)
+        ) {
+            callback(Result.failure(IllegalStateException("Both servers must be connected")))
+            return
+        }
+        val destRoot = normalizeSftpPath(destinationDir)
+        viewModelScope.launch {
+            val stagingRoot = File(appContext.cacheDir, "sftp-copy-${System.currentTimeMillis()}")
+                .apply { mkdirs() }
+            var copiedFiles = 0
+            val errors = mutableListOf<String>()
+            try {
+                files.forEachIndexed { index, file ->
+                    val name = file.name.ifBlank { "file" }
+                    val itemStage = File(stagingRoot, "item$index").apply { mkdirs() }
+                    val remoteDest = if (destRoot == "/") "/$name" else "$destRoot/$name"
+                    if (file.isDirectory) {
+                        val localDir = File(itemStage, name)
+                        val down = awaitDownloadDirectory(sourceConnectionId, file.path, localDir.absolutePath)
+                        down.onFailure { errors += "$name: ${it.message ?: "download failed"}" }
+                        down.onSuccess {
+                            val up = awaitUploadDirectory(destinationConnectionId, localDir.absolutePath, remoteDest)
+                            up.onSuccess { n -> copiedFiles += n }
+                                .onFailure { errors += "$name: ${it.message ?: "upload failed"}" }
+                        }
+                    } else {
+                        val localFile = File(itemStage, name)
+                        val down = awaitDownloadFile(sourceConnectionId, file.path, localFile.absolutePath)
+                        down.onFailure { errors += "$name: ${it.message ?: "download failed"}" }
+                        down.onSuccess {
+                            val up = awaitUploadFile(destinationConnectionId, localFile.absolutePath, remoteDest)
+                            up.onSuccess { copiedFiles++ }
+                                .onFailure { errors += "$name: ${it.message ?: "upload failed"}" }
+                        }
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.IO) { stagingRoot.deleteRecursively() }
+            }
+            // Refresh the Files tab when the copy landed in the folder being viewed.
+            if (activeSftpConnection()?.id == destinationConnectionId &&
+                normalizeSftpPath(_sftpState.value.path) == destRoot
+            ) {
+                refreshSftp(_sftpState.value.path)
+            }
+            val result = when {
+                errors.isNotEmpty() && copiedFiles > 0 ->
+                    Result.failure(IllegalStateException("Copied $copiedFiles file(s), but ${errors.first()}"))
+                errors.isNotEmpty() -> Result.failure(IllegalStateException(errors.first()))
+                else -> Result.success(copiedFiles)
+            }
+            callback(result)
         }
     }
 
@@ -1108,6 +1265,13 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     // ------------------------------------------------------------------ Multi-server execution
 
+    private suspend fun executeCommandAwait(connectionId: String, command: String): String =
+        suspendCancellableCoroutine { cont ->
+            connectionManager.executeCommand(connectionId, command) { output ->
+                if (cont.isActive) cont.resume(output)
+            }
+        }
+
     fun executeMultiServer(command: String, serverIds: List<String>) {
         val exec = MultiServerExecution(
             id = java.util.UUID.randomUUID().toString(),
@@ -1118,48 +1282,76 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         )
         _multiServerExecutions.value = _multiServerExecutions.value + exec
 
+        // Runs every selected server concurrently and waits for the real SSH
+        // command callbacks — no Thread.sleep on the main thread (that used to
+        // freeze the UI for 2s per server and mark runs complete before slow
+        // commands had actually answered).
         viewModelScope.launch {
-            val results = mutableListOf<MultiServerResult>()
-            for (serverId in serverIds) {
-                val conn = _connections.value.firstOrNull { it.id == serverId }
-                if (conn == null || !connectionManager.isConnected(serverId)) {
-                    results.add(MultiServerResult(
-                        serverId = serverId,
-                        serverName = conn?.name ?: "Unknown",
-                        command = command,
-                        output = "Not connected",
-                        exitCode = -1,
-                        success = false
-                    ))
-                    continue
+            val results = arrayOfNulls<MultiServerResult>(serverIds.size)
+
+            fun publish(status: MultiServerExecution.MultiServerStatus = MultiServerExecution.MultiServerStatus.RUNNING) {
+                val current = results.filterNotNull()
+                _multiServerExecutions.value = _multiServerExecutions.value.map { e ->
+                    if (e.id == exec.id) e.copy(results = current, status = status) else e
                 }
-                val outputRef = mutableListOf<String>()
-                connectionManager.executeCommand(serverId, command) { output ->
-                    outputRef.add(output)
-                    results.add(MultiServerResult(
-                        serverId = serverId,
-                        serverName = conn.name,
-                        command = command,
-                        output = output,
-                        exitCode = 0,
-                        success = true
-                    ))
-                    // Update execution with current results
-                    _multiServerExecutions.value = _multiServerExecutions.value.map { e ->
-                        if (e.id == exec.id) {
-                            e.copy(results = results.toList())
-                        } else e
+            }
+
+            coroutineScope {
+                serverIds.forEachIndexed { index, serverId ->
+                    launch {
+                        val conn = _connections.value.firstOrNull { it.id == serverId }
+                        val result = if (conn == null || !connectionManager.isConnected(serverId)) {
+                            MultiServerResult(
+                                serverId = serverId,
+                                serverName = conn?.name ?: "Unknown",
+                                command = command,
+                                output = "Not connected",
+                                exitCode = -1,
+                                success = false
+                            )
+                        } else {
+                            val outcome = runCatching { executeCommandAwait(serverId, command) }
+                            outcome.fold(
+                                onSuccess = { output ->
+                                    val failed = output.startsWith("Error:") || output == "Not connected" || output.contains("[command timed out")
+                                    MultiServerResult(
+                                        serverId = serverId,
+                                        serverName = conn.name,
+                                        command = command,
+                                        output = output,
+                                        exitCode = if (failed) 1 else 0,
+                                        success = !failed
+                                    )
+                                },
+                                onFailure = { error ->
+                                    MultiServerResult(
+                                        serverId = serverId,
+                                        serverName = conn.name,
+                                        command = command,
+                                        output = "Error: ${error.message ?: "Command failed"}",
+                                        exitCode = 1,
+                                        success = false
+                                    )
+                                }
+                            )
+                        }
+                        results[index] = result
+                        publish()
                     }
                 }
-                // Wait a bit for the command to complete
-                Thread.sleep(2000)
             }
-            // Final update
+
+            val finalResults = results.filterNotNull()
+            val status = if (finalResults.isNotEmpty() && finalResults.all { !it.success }) {
+                MultiServerExecution.MultiServerStatus.FAILED
+            } else {
+                MultiServerExecution.MultiServerStatus.COMPLETED
+            }
             _multiServerExecutions.value = _multiServerExecutions.value.map { e ->
                 if (e.id == exec.id) {
                     e.copy(
-                        results = results.toList(),
-                        status = MultiServerExecution.MultiServerStatus.COMPLETED,
+                        results = finalResults,
+                        status = status,
                         completedAt = System.currentTimeMillis()
                     )
                 } else e
@@ -1167,7 +1359,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             recordCommandHistory(command, "Multi-server")
             maybeNotifyCommandFinished(
                 command,
-                "Multi-server run completed on ${results.count { it.success }} of ${serverIds.size} host(s)"
+                "Multi-server run completed on ${finalResults.count { it.success }} of ${serverIds.size} host(s)"
             )
         }
     }

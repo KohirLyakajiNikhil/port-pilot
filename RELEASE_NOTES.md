@@ -1,5 +1,19 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.7 (build 35) - latest-dev
+
+### Added
+
+- **SFTP server picker** — the Files tab now has an explicit **Server** dropdown at the top listing every connected host (name + user@host). Switching servers reloads that host's home directory, and the tab no longer inherits whichever host was selected or connected last elsewhere.
+- **Copy files between servers** — select files/folders and tap **Copy to…** to send them to any connected server (or another folder on the same server). Choose the destination host from a dropdown and edit the destination folder (pre-filled with that server's home directory); files and folders are streamed through the phone and saved with a result toast.
+
+### Fixed
+
+- **Multi-server execution no longer freezes the app** — running a command on multiple servers used to call `Thread.sleep(2000)` on the UI thread for each host; commands now run concurrently and wait for the real SSH results.
+- **Multi-server execution history shows every server's result** — results are no longer trapped in a fixed-height nested list that only showed the first host; each host's name, exit status and full output are listed, and runs are marked completed/failed when all hosts actually finish.
+
+---
+
 ## Port Pilot v1.9.6 (build 34) - latest-dev
 
 ### Fixed

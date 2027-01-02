@@ -181,8 +181,6 @@ fun AppRoot() {
                 )
 
                 AppScreen.SFTP -> SftpScreen(
-                    connection = selectedConnection,
-                    isConnected = viewModel.isConnected(selectedConnection?.id ?: ""),
                     viewModel = viewModel,
                     modifier = Modifier
                 )
