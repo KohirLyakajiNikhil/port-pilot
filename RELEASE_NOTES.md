@@ -1,5 +1,20 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.9 (build 37) - latest-dev
+
+### Added
+
+- **Monitor server picker** — the Monitor tab now has an explicit **Server** dropdown listing every connected host (name + user@host). You choose which server to watch instead of getting whichever host happened to be connected or selected last; switching hosts shows that host's own cached stats instantly and starts fresh samples for it.
+- **Richer, interactive monitoring** — a health banner flags high CPU/RAM/disk, card tiles show CPU (with load average), memory, disk, swap, live network receive/transmit rates with totals, process count and uptime, and a selectable **CPU / RAM / Disk** history chart tracks up to 60 samples per host. There is also a service status panel (SSH, Docker, nginx, databases, etc.) and an **Auto: On/Off** toggle plus manual **Refresh** with a last-updated timestamp.
+- **Clear execution history** — Multi-Server execution history now has a **Clear** button with a confirmation dialog, available both in Settings → Multi-Server and on the Multi-Server execution screen.
+
+### Fixed
+
+- **Foreground notification now tracks real sessions** — disconnecting the last session (from Hosts, connection editing/deleting, or "Disconnect all" in the notification) stops the foreground service and removes the notification instead of leaving it stuck on "Active SSH connection". The notification text now updates as the session count changes, and a failed connection attempt no longer leaves an active notification behind.
+- **Monitor stats never mix hosts** — alert checks and the Monitor tab only read statistics fetched for the matching server, never another host's cached values.
+
+---
+
 ## Port Pilot v1.9.8 (build 36) - latest-dev
 
 ### Improved

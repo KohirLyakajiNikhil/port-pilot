@@ -55,7 +55,6 @@ import kotlin.coroutines.resume
 
 import java.io.File
 import java.util.UUID
-import android.content.Intent
 
 /**
  * One interactive SSH terminal session. Each connection can keep a live shell
@@ -103,6 +102,23 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     private val _cpuHistory = MutableStateFlow<List<Float>>(emptyList())
     val cpuHistory: StateFlow<List<Float>> = _cpuHistory.asStateFlow()
+
+    // Monitor has its own explicit server selection plus per-host caches so
+    // switching servers is instant and never shows another host's numbers.
+    private val _statsConnectionId = MutableStateFlow<String?>(null)
+    val statsConnectionId: StateFlow<String?> = _statsConnectionId.asStateFlow()
+
+    private val _statsRefreshing = MutableStateFlow(false)
+    val statsRefreshing: StateFlow<Boolean> = _statsRefreshing.asStateFlow()
+
+    private val _statsAutoRefresh = MutableStateFlow(true)
+    val statsAutoRefresh: StateFlow<Boolean> = _statsAutoRefresh.asStateFlow()
+
+    private val _ramHistory = MutableStateFlow<List<Float>>(emptyList())
+    val ramHistory: StateFlow<List<Float>> = _ramHistory.asStateFlow()
+
+    private val _diskHistory = MutableStateFlow<List<Float>>(emptyList())
+    val diskHistory: StateFlow<List<Float>> = _diskHistory.asStateFlow()
 
     private val _terminalHistory = MutableStateFlow<List<String>>(emptyList())
     val terminalHistory: StateFlow<List<String>> = _terminalHistory.asStateFlow()
@@ -176,7 +192,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     val commandHistory: StateFlow<List<CommandHistoryEntry>> = _commandHistory.asStateFlow()
 
     private var statsJob: Job? = null
-    private var statsInFlight = false
+    private val statsInFlight = mutableSetOf<String>()
+    private val statsCache = mutableMapOf<String, ServerStats>()
+    private val cpuHistoryCache = mutableMapOf<String, MutableList<Float>>()
+    private val ramHistoryCache = mutableMapOf<String, MutableList<Float>>()
+    private val diskHistoryCache = mutableMapOf<String, MutableList<Float>>()
     private var sftpRequestId = 0L
     private var sftpInitializedConnectionId: String? = null
     private val reconnectJobs = mutableMapOf<String, Job>()
@@ -211,8 +231,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 val currentId = _selectedConnection.value?.id ?: lastActive
                 val selected = currentId?.let { id -> synced.firstOrNull { it.id == id } }
                 _selectedConnection.value = selected
-                if (selected != null && connectionManager.isConnected(selected.id)) {
-                    ensureStatsMonitoring(selected.id)
+                if (synced.any { connectionManager.isConnected(it.id) }) {
+                    activeStatsConnection()
+                    ensureStatsMonitoring()
+                } else {
+                    activeStatsConnection()
                 }
             } catch (_: Exception) {
             } finally {
@@ -230,12 +253,13 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                     reconnectJobs.remove(toSave.id)?.cancel()
                     closeShell(toSave.id)
                     connectionManager.disconnect(toSave.id)
+                    SshService.sync(appContext)
                     ConnectionRepository.saveConnection(toSave)
                     if (_selectedConnection.value?.id == toSave.id) {
                         _selectedConnection.value = toSave
                         _status.value = null
                         _pendingHostKey.value = null
-                        stopStatsMonitoring()
+                        dropStatsFor(toSave.id)
                         resetSftpState()
                         _tunnels.value = emptyList()
                         _tunnelError.value = null
@@ -261,12 +285,13 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         closeShell(id)
         viewModelScope.launch {
             connectionManager.disconnect(id)
+            SshService.sync(appContext)
             ConnectionRepository.deleteConnection(id)
             if (_pendingHostKey.value?.connectionId == id) _pendingHostKey.value = null
             if (_selectedConnection.value?.id == id) {
                 _selectedConnection.value = null
                 _status.value = null
-                stopStatsMonitoring()
+                dropStatsFor(id)
                 resetSftpState()
                 _tunnels.value = emptyList()
                 _tunnelError.value = null
@@ -291,8 +316,6 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         _pendingHostKey.value = null
         _selectedConnection.value = connection
         _status.value = ConnectionStatus(connection.id, false, "connecting")
-        _serverStats.value = null
-        _cpuHistory.value = emptyList()
         _tunnelError.value = null
         _tunnels.value = emptyList()
         resetSftpState()
@@ -303,6 +326,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 _pendingHostKey.value = status.pendingHostKey
             }
             loadConnections()
+            if (status.isConnected) startForegroundService()
+            SshService.sync(appContext)
             if (status.isConnected) {
                 _terminalHistory.value = listOf(
                     "— Connected to ${connection.username}@${connection.host}:${connection.port} —"
@@ -326,8 +351,9 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 }
             } else {
                 appendTerminal(listOf("— Connection failed: ${status.errorMessage ?: "unknown error"} —"))
-                if (_selectedConnection.value?.id == connection.id) {
-                    stopStatsMonitoring()
+                if (_statsConnectionId.value == connection.id) {
+                    _statsConnectionId.value = null
+                    activeStatsConnection()
                 }
                 if (status.pendingHostKey != null) resetSftpState()
             }
@@ -384,12 +410,15 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         reconnectJobs.remove(id)?.cancel()
         closeShell(id)
         connectionManager.disconnect(id)
+        SshService.sync(appContext)
         if (_pendingHostKey.value?.connectionId == id) _pendingHostKey.value = null
         viewModelScope.launch {
             runCatching { ConnectionRepository.setConnectionStatus(id, false) }
             if (_selectedConnection.value?.id == id) {
                 _status.value = ConnectionStatus(id, false, "disconnected")
-                stopStatsMonitoring()
+            }
+            dropStatsFor(id)
+            if (_selectedConnection.value?.id == id) {
                 resetSftpState()
                 _tunnels.value = emptyList()
                 _tunnelError.value = null
@@ -595,6 +624,8 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                             listOf("", "— Reconnected to ${connection.username}@${connection.host}:${connection.port} —")
                         )
                         loadConnections()
+                        startForegroundService()
+                        SshService.sync(appContext)
                         startStatsMonitoring(connection.id)
                         if (terminalSessions.containsKey(connection.id)) {
                             ensureTerminalShell(
@@ -615,6 +646,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                     )
                     appendTerminal(listOf("— Auto-reconnect failed after $maxAttempts attempts —"))
                     loadConnections()
+                    SshService.sync(appContext)
                     break
                 }
             }
@@ -657,7 +689,9 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             _tunnels.value = emptyList()
             _tunnelError.value = null
             resetSftpState()
+            _multiServerExecutions.value = emptyList()
             _settings.value = AppSettings()
+            SshService.sync(appContext)
             loadConnections()
         }
     }
@@ -709,8 +743,9 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         _terminalHistory.value = (_terminalHistory.value + cleaned).takeLast(MAX_TERMINAL_LINES)
     }
 
+    /** Manual refresh of the server currently shown on the Monitor tab. */
     fun refreshStats() {
-        val conn = _selectedConnection.value ?: return
+        val conn = activeStatsConnection() ?: return
         fetchStats(conn.id)
     }
 
@@ -1147,50 +1182,189 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     // ------------------------------------------------------------------ monitoring
 
+    /**
+     * Active Monitor target. Monitor has an explicit server picker (like Files);
+     * falls back to the first connected host only when the chosen host is gone.
+     */
+    private fun activeStatsConnection(): Connection? {
+        val requestedId = _statsConnectionId.value
+        val requested = requestedId?.let { id -> _connections.value.firstOrNull { it.id == id } }
+        if (requested != null && connectionManager.isConnected(requested.id)) return requested
+        val fallback = _connections.value.firstOrNull { connectionManager.isConnected(it.id) }
+        if (fallback == null) {
+            val hadActive = _statsConnectionId.value != null || _serverStats.value != null
+            _statsConnectionId.value = null
+            _statsRefreshing.value = false
+            if (hadActive) publishStatsFor(null)
+            if (statsJob?.isActive == true) {
+                // Nothing left to poll; restart lazily on the next connection.
+                statsJob?.cancel()
+                statsJob = null
+            }
+            return null
+        }
+        if (_statsConnectionId.value != fallback.id) {
+            _statsConnectionId.value = fallback.id
+            _statsRefreshing.value = false
+            publishStatsFor(fallback.id)
+        }
+        return fallback
+    }
+
+    private fun publishStatsFor(connectionId: String?) {
+        if (connectionId == null) {
+            _serverStats.value = null
+            _cpuHistory.value = emptyList()
+            _ramHistory.value = emptyList()
+            _diskHistory.value = emptyList()
+        } else {
+            _serverStats.value = statsCache[connectionId]
+            _cpuHistory.value = cpuHistoryCache[connectionId]?.toList().orEmpty()
+            _ramHistory.value = ramHistoryCache[connectionId]?.toList().orEmpty()
+            _diskHistory.value = diskHistoryCache[connectionId]?.toList().orEmpty()
+        }
+    }
+
+    /** Turns automatic 5-second polling on/off; manual refresh always works. */
+    fun setStatsAutoRefresh(enabled: Boolean) {
+        _statsAutoRefresh.value = enabled
+        if (enabled) {
+            val conn = activeStatsConnection()
+            if (conn != null) {
+                ensureStatsMonitoring()
+                fetchStats(conn.id)
+            }
+        } else {
+            statsJob?.cancel()
+            statsJob = null
+        }
+    }
+
+    /** Explicitly switches the Monitor tab to [connectionId]. */
+    fun selectStatsConnection(connectionId: String) {
+        val conn = _connections.value.firstOrNull { it.id == connectionId } ?: return
+        if (!connectionManager.isConnected(conn.id)) return
+        _statsConnectionId.value = connectionId
+        _statsRefreshing.value = false
+        publishStatsFor(connectionId)
+        ensureStatsMonitoring()
+        fetchStats(connectionId)
+    }
+
+    /** Called when the Monitor screen appears or its server list changes. */
+    fun ensureStatsForActiveServer() {
+        val conn = activeStatsConnection() ?: return
+        if (_statsConnectionId.value != conn.id) {
+            _statsConnectionId.value = conn.id
+            publishStatsFor(conn.id)
+        }
+        ensureStatsMonitoring()
+    }
+
     private fun fetchStats(connectionId: String) {
-        if (statsInFlight) return
-        statsInFlight = true
+        if (!connectionManager.isConnected(connectionId)) return
+        if (!statsInFlight.add(connectionId)) return
+        if (_statsConnectionId.value == connectionId) _statsRefreshing.value = true
         connectionManager.getServerStats(connectionId) { stats ->
-            statsInFlight = false
+            statsInFlight.remove(connectionId)
+            if (_statsConnectionId.value == connectionId) _statsRefreshing.value = false
             if (stats != null) {
-                _serverStats.value = stats
-                _cpuHistory.value = (_cpuHistory.value + stats.cpuPercent.toFloat()).takeLast(24)
+                val previous = statsCache[connectionId]
+                val now = System.currentTimeMillis()
+                val enriched = if (previous != null && now > previous.timestamp &&
+                    stats.networkRxBytes >= previous.networkRxBytes &&
+                    stats.networkTxBytes >= previous.networkTxBytes
+                ) {
+                    val seconds = ((now - previous.timestamp).coerceAtLeast(250L)) / 1000.0
+                    stats.copy(
+                        timestamp = now,
+                        networkRxRateBps = (stats.networkRxBytes - previous.networkRxBytes) / seconds,
+                        networkTxRateBps = (stats.networkTxBytes - previous.networkTxBytes) / seconds
+                    )
+                } else {
+                    stats.copy(timestamp = now)
+                }
+                statsCache[connectionId] = enriched
+                val history = cpuHistoryCache.getOrPut(connectionId) { mutableListOf() }
+                history.add(enriched.cpuPercent.toFloat())
+                while (history.size > MAX_CPU_HISTORY) history.removeAt(0)
+                val ramHistory = ramHistoryCache.getOrPut(connectionId) { mutableListOf() }
+                ramHistory.add(enriched.ramPercent.toFloat())
+                while (ramHistory.size > MAX_CPU_HISTORY) ramHistory.removeAt(0)
+                val diskHistory = diskHistoryCache.getOrPut(connectionId) { mutableListOf() }
+                diskHistory.add(enriched.diskPercent.toFloat())
+                while (diskHistory.size > MAX_CPU_HISTORY) diskHistory.removeAt(0)
+                if (activeStatsConnection()?.id == connectionId) {
+                    _serverStats.value = enriched
+                    _cpuHistory.value = history.toList()
+                    _ramHistory.value = ramHistory.toList()
+                    _diskHistory.value = diskHistory.toList()
+                }
             }
         }
     }
 
-    private fun ensureStatsMonitoring(connectionId: String) {
+    private fun ensureStatsMonitoring() {
+        if (!_statsAutoRefresh.value) return
         if (statsJob?.isActive == true) return
-        refreshSftp(_sftpState.value.path)
         statsJob = viewModelScope.launch {
             while (isActive) {
-                fetchStats(connectionId)
+                val conn = activeStatsConnection()
+                if (conn == null) {
+                    delay(2000)
+                    continue
+                }
+                fetchStats(conn.id)
                 delay(5000)
             }
         }
     }
 
     private fun startStatsMonitoring(connectionId: String) {
-        stopStatsMonitoring()
-        _cpuHistory.value = emptyList()
-        _tunnels.value = emptyList()
-        ensureStatsMonitoring(connectionId)
+        // Switch the Monitor target to the newly connected host only when no
+        // other host is being monitored; an explicit Monitor choice is kept.
+        val currentId = _statsConnectionId.value
+        val currentAlive = currentId != null && connectionManager.isConnected(currentId)
+        if (!currentAlive) {
+            _statsConnectionId.value = connectionId
+            _statsRefreshing.value = false
+            publishStatsFor(connectionId)
+        }
+        ensureStatsMonitoring()
+    }
+
+    private fun dropStatsFor(connectionId: String) {
+        statsCache.remove(connectionId)
+        cpuHistoryCache.remove(connectionId)
+        ramHistoryCache.remove(connectionId)
+        diskHistoryCache.remove(connectionId)
+        statsInFlight.remove(connectionId)
+        if (_statsConnectionId.value == connectionId) {
+            _statsConnectionId.value = null
+            _statsRefreshing.value = false
+            publishStatsFor(null)
+        }
+        activeStatsConnection()
     }
 
     private fun stopStatsMonitoring() {
         statsJob?.cancel()
         statsJob = null
+        statsInFlight.clear()
+        statsCache.clear()
+        cpuHistoryCache.clear()
+        ramHistoryCache.clear()
+        diskHistoryCache.clear()
+        _statsConnectionId.value = null
+        _statsRefreshing.value = false
         _serverStats.value = null
         _cpuHistory.value = emptyList()
+        _ramHistory.value = emptyList()
+        _diskHistory.value = emptyList()
     }
 
     private fun startForegroundService() {
-        runCatching {
-            val intent = Intent(appContext, SshService::class.java).apply {
-                action = SshService.ACTION_START_FOREGROUND
-            }
-            appContext.startForegroundService(intent)
-        }
+        runCatching { SshService.requestStart(appContext) }
     }
 
     override fun onCleared() {
@@ -1202,6 +1376,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
     companion object {
         private const val MAX_TERMINAL_LINES = 2000
         private const val MAX_TERMINAL_LINE_CHARS = 4000
+        private const val MAX_CPU_HISTORY = 60
 
         /** Cap for the built-in remote text editor (512 KB). */
         const val SFTP_EDITOR_MAX_BYTES: Int = 512 * 1024
@@ -1534,7 +1709,7 @@ private val connectionManager = SshConnectionManager.getInstance(application)
 
     suspend fun checkAlerts() {
         val conn = _selectedConnection.value ?: return
-        val stats = _serverStats.value ?: return
+        val stats = statsCache[conn.id] ?: return
         val rules = _alertRules.value.filter { it.enabled && it.serverId == conn.id }
         val now = System.currentTimeMillis()
         for (rule in rules) {
@@ -1736,6 +1911,11 @@ private val connectionManager = SshConnectionManager.getInstance(application)
             runCatching { CommandHistoryRepository.clearAll() }
             _commandHistory.value = emptyList()
         }
+    }
+
+    /** Clears the multi-server execution history shown in Settings and Monitor tools. */
+    fun clearMultiServerExecutions() {
+        _multiServerExecutions.value = emptyList()
     }
 
     /** "Command finished" alerts: only when enabled and the app is backgrounded. */

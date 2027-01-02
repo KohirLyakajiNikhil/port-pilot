@@ -1,5 +1,6 @@
 package com.portpilot.app.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -30,6 +32,8 @@ fun MultiServerScreen(
     var selectedServers by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showExecutionDialog by remember { mutableStateOf(false) }
     var execTarget by remember { mutableStateOf<MultiServerExecution?>(null) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text(
@@ -136,11 +140,28 @@ fun MultiServerScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         // Execution history
-        Text(
-            text = "Execution History",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Execution History",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            if (executions.isNotEmpty()) {
+                TextButton(onClick = { showClearHistoryDialog = true }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_delete_sweep),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Clear")
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(8.dp))
 
         if (executions.isEmpty()) {
@@ -244,6 +265,35 @@ fun MultiServerScreen(
             ExecutionDialog(
                 exec = execTarget!!,
                 onDismiss = { showExecutionDialog = false; execTarget = null }
+            )
+        }
+
+        if (showClearHistoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showClearHistoryDialog = false },
+                title = { Text("Clear execution history?") },
+                text = {
+                    Text(
+                        "This removes all ${executions.size} saved multi-server run(s) from this device. " +
+                            "Running commands are not stopped."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.clearMultiServerExecutions()
+                            showClearHistoryDialog = false
+                            Toast.makeText(context, "Execution history cleared", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("Clear all", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearHistoryDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
             )
         }
     }

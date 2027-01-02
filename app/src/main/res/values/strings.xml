@@ -89,6 +89,7 @@
     <string name="notification_active_connection">Active SSH connection</string>
     <string name="notification_disconnect_all">Disconnect all</string>
     <string name="notification_tap_to_return">Tap to return to Port Pilot</string>
+    <string name="notification_sessions_alive">%1$d active session(s) · tap to return</string>
 
     <!-- Actions -->
     <string name="action_save">Save</string>

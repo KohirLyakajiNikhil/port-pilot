@@ -88,6 +88,8 @@ data class ServerStats(
     val swapPercent: Double = 0.0,
     val networkRxBytes: Long = 0,
     val networkTxBytes: Long = 0,
+    val networkRxRateBps: Double = 0.0,
+    val networkTxRateBps: Double = 0.0,
     val services: List<ServiceStatus> = emptyList(),
     val timestamp: Long = System.currentTimeMillis()
 ) {

@@ -1820,6 +1820,8 @@ private fun MultiServerSettingsPage(viewModel: AppViewModel) {
     var selectedServers by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showExecutionDialog by remember { mutableStateOf(false) }
     var execTarget by remember { mutableStateOf<com.portpilot.app.data.MultiServerExecution?>(null) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
         Row(
@@ -1883,11 +1885,28 @@ private fun MultiServerSettingsPage(viewModel: AppViewModel) {
         }
         Spacer(modifier = Modifier.height(20.dp))
 
-        Text(
-            text = "Execution History",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Execution History",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            if (executions.isNotEmpty()) {
+                TextButton(onClick = { showClearHistoryDialog = true }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_delete_sweep),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Clear")
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(8.dp))
 
         if (executions.isEmpty()) {
@@ -1909,6 +1928,35 @@ private fun MultiServerSettingsPage(viewModel: AppViewModel) {
             ExecutionDialog(
                 exec = execTarget!!,
                 onDismiss = { showExecutionDialog = false; execTarget = null }
+            )
+        }
+
+        if (showClearHistoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showClearHistoryDialog = false },
+                title = { Text("Clear execution history?") },
+                text = {
+                    Text(
+                        "This removes all ${executions.size} saved multi-server run(s) from this device. " +
+                            "Running commands are not stopped."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.clearMultiServerExecutions()
+                            showClearHistoryDialog = false
+                            Toast.makeText(context, "Execution history cleared", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("Clear all", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearHistoryDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
             )
         }
     }
