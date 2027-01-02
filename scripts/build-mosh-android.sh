@@ -87,21 +87,19 @@ fi
 # ---------------------------------------------------------------- mosh
 MOSH_VER=1.4.0
 fetch "https://github.com/mobile-shell/mosh/releases/download/mosh-$MOSH_VER/mosh-$MOSH_VER.tar.gz" "mosh-$MOSH_VER"
-echo "-- building mosh $MOSH_VER (client)"
+echo "-- building mosh $MOSH_VER"
 mkdir -p "$WORK/mosh-build"
 (cd "$WORK/mosh-build" &&
   PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" \
   CPPFLAGS="-I$PREFIX/include" \
   LDFLAGS="-L$PREFIX/lib" \
-  ../mosh-$MOSH_VER/configure \
-    --host=$HOST --prefix="$OUT" \
-    --with-crypto-library=openssl \
-    --enable-client-only >/dev/null 2>&1 || \
-  PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" \
-  CPPFLAGS="-I$PREFIX/include" \
-  LDFLAGS="-L$PREFIX/lib" \
-  ../mosh-$MOSH_VER/configure --host=$HOST --prefix="$OUT" --with-crypto-library=openssl)
-make -C "$WORK/mosh-build/src/frontend" -j"$(nproc)" mosh-client >/dev/null
+  ../mosh-$MOSH_VER/configure --host=$HOST --prefix="$OUT" --with-crypto-library=openssl \
+    > "$WORK/mosh-configure.log" 2>&1) \
+  || { echo "-- configure failed; tail of log:"; tail -40 "$WORK/mosh-configure.log"; exit 1; }
+# Full top-level build: subdirectory libs (crypto, network) plus generated
+# version.h and protobuf sources come from here — building src/frontend
+# alone leaves them missing.
+make -C "$WORK/mosh-build" -j"$(nproc)" >/dev/null
 cp "$WORK/mosh-build/src/frontend/mosh-client" "$OUT/mosh-client"
 
 echo "== result =="
