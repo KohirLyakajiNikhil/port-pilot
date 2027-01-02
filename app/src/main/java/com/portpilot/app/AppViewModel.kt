@@ -829,14 +829,14 @@ private val connectionManager = SshConnectionManager.getInstance(application)
         }
     }
 
-    fun downloadFile(remotePath: String, localPath: String, callback: (Boolean) -> Unit) {
+    fun downloadFile(remotePath: String, localPath: String, callback: (Result<Unit>) -> Unit) {
         val conn = _selectedConnection.value
         if (conn == null || !connectionManager.isConnected(conn.id)) {
-            callback(false)
+            callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
-        connectionManager.download(conn.id, remotePath, localPath) { ok ->
-            callback(ok)
+        connectionManager.download(conn.id, remotePath, localPath) { result ->
+            callback(result)
         }
     }
 

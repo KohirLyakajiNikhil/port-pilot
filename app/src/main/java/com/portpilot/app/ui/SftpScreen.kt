@@ -1,16 +1,22 @@
 package com.portpilot.app.ui
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -32,10 +38,99 @@ import com.portpilot.app.data.TransferItem
 import com.portpilot.app.util.DebugFileLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+
+private fun mimeTypeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    "txt", "log", "md", "conf", "cfg", "ini", "sh", "yaml", "yml", "xml", "csv" -> "text/plain"
+    "json" -> "application/json"
+    "html", "htm" -> "text/html"
+    "pdf" -> "application/pdf"
+    "png" -> "image/png"
+    "jpg", "jpeg" -> "image/jpeg"
+    "gif" -> "image/gif"
+    "webp" -> "image/webp"
+    "zip" -> "application/zip"
+    "apk" -> "application/vnd.android.package-archive"
+    else -> "application/octet-stream"
+}
+
+/**
+ * Saves [source] into the public Downloads folder under [relativeDir]
+ * (e.g. "Download" or "Download/myfolder"). Uses MediaStore on Android 10+
+ * so no storage permission is needed; falls back to the public directory on
+ * older Android versions (WRITE_EXTERNAL_STORAGE is declared up to API 28).
+ * Returns the display path, e.g. "Download/url.txt".
+ */
+private fun saveFileToDownloads(
+    context: Context,
+    displayName: String,
+    source: java.io.File,
+    relativeDir: String
+): String {
+    val name = displayName.ifBlank { "file" }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeTypeFor(name))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, if (relativeDir.endsWith("/")) relativeDir else "$relativeDir/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not create file in Downloads")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                source.inputStream().use { it.copyTo(out) }
+            } ?: error("Could not open file in Downloads")
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    } else {
+        val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val dir = if (relativeDir == Environment.DIRECTORY_DOWNLOADS) base
+        else java.io.File(base, relativeDir.removePrefix(Environment.DIRECTORY_DOWNLOADS).trimStart('/'))
+        dir.mkdirs()
+        source.copyTo(java.io.File(dir, name), overwrite = true)
+    }
+    return "$relativeDir/$name"
+}
+
+/** Recursively saves a locally staged folder into Downloads/[folderName]. Returns file count. */
+private fun saveDirectoryToDownloads(context: Context, folderName: String, sourceDir: java.io.File): Int {
+    var count = 0
+    val baseRelative = Environment.DIRECTORY_DOWNLOADS + "/" + folderName
+    sourceDir.walkTopDown().forEach { file ->
+        if (file.isFile) {
+            val rel = file.relativeTo(sourceDir).path.replace('\\', '/')
+            val relDir = if (rel.contains('/')) baseRelative + "/" + rel.substringBeforeLast('/') else baseRelative
+            saveFileToDownloads(context, rel.substringAfterLast('/'), file, relDir)
+            count++
+        }
+    }
+    return count
+}
+
+private suspend fun AppViewModel.awaitDownloadFile(remotePath: String, localPath: String): Result<Unit> =
+    suspendCancellableCoroutine { cont ->
+        downloadFile(remotePath, localPath) { result ->
+            if (cont.isActive) cont.resume(result)
+        }
+    }
+
+private suspend fun AppViewModel.awaitDownloadDirectory(remotePath: String, localPath: String): Result<Int> =
+    suspendCancellableCoroutine { cont ->
+        downloadDirectory(remotePath, localPath) { result ->
+            if (cont.isActive) cont.resume(result)
+        }
+    }
 
 @Composable
 fun SftpScreen(
@@ -118,6 +213,59 @@ private fun SftpConnectedContent(
 
     fun selectedFileObjects(): List<SftpFile> =
         state.files.filter { selectedFiles.contains(it.path ?: "") }
+
+    // Downloads files/folders to public Downloads via MediaStore (scoped
+    // storage safe) and reports the outcome. Direct writes to /sdcard/Download
+    // fail on Android 10+ without MediaStore.
+    fun startDownload(files: List<SftpFile>) {
+        if (files.isEmpty()) return
+        clearSelection()
+        scope.launch {
+            val stagingRoot = File(context.cacheDir, "sftp-download-${System.currentTimeMillis()}")
+                .apply { mkdirs() }
+            var savedFiles = 0
+            val errors = mutableListOf<String>()
+            try {
+                files.forEachIndexed { index, file ->
+                    val name = file.name ?: "file"
+                    val itemStage = File(stagingRoot, "item$index").apply { mkdirs() }
+                    if (file.isDirectory) {
+                        val localDir = File(itemStage, name)
+                        val res = viewModel.awaitDownloadDirectory(file.path ?: "", localDir.absolutePath)
+                        res.onSuccess {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    saveDirectoryToDownloads(context, name, localDir)
+                                }
+                            }.onSuccess { n -> savedFiles += n }
+                                .onFailure { errors += "$name: ${it.message ?: "could not save to Downloads"}" }
+                        }.onFailure { errors += "$name: ${it.message ?: "download failed"}" }
+                    } else {
+                        val temp = File(itemStage, name)
+                        val res = viewModel.awaitDownloadFile(file.path ?: "", temp.absolutePath)
+                        res.onSuccess {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    saveFileToDownloads(context, name, temp, Environment.DIRECTORY_DOWNLOADS)
+                                }
+                            }.onSuccess { savedFiles++ }
+                                .onFailure { errors += "$name: ${it.message ?: "could not save to Downloads"}" }
+                        }.onFailure { errors += "$name: ${it.message ?: "download failed"}" }
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.IO) { stagingRoot.deleteRecursively() }
+            }
+            val message = when {
+                errors.isNotEmpty() && savedFiles > 0 ->
+                    "Saved $savedFiles file(s); failed: ${errors.first()}"
+                errors.isNotEmpty() -> "Download failed: ${errors.first()}"
+                savedFiles > 0 -> "Downloaded $savedFiles file(s) to Downloads"
+                else -> "Nothing downloaded"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
 
     fun displayNameFor(uri: Uri): String {
         runCatching {
@@ -290,76 +438,92 @@ private fun SftpConnectedContent(
         // of which was emitted inside the file-list Box and floated centered on
         // top of the list — the permanent overlaying path box.)
         if (selectedFiles.isNotEmpty()) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Text(
-                    text = "${selectedFiles.size} selected",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = { selectAll() }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_check_circle),
-                        contentDescription = "Select all"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${selectedFiles.size} selected",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(onClick = { selectAll() }) { Text("Select all") }
+                    TextButton(onClick = { clearSelection() }) { Text("Clear") }
                 }
-                IconButton(onClick = { clearSelection() }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_delete_sweep),
-                        contentDescription = "Clear selection"
-                    )
-                }
-                IconButton(onClick = {
-                    val files = selectedFileObjects()
-                    runCatching {
-                        for (file in files) {
-                            val localPath = "/sdcard/Download/${file.name ?: "file"}"
-                            viewModel.downloadFile(file.path ?: "", localPath) { }
-                        }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { startDownload(selectedFileObjects()) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_download),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Download")
                     }
-                    clearSelection()
-                }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_arrow_downward),
-                        contentDescription = "Download selected"
-                    )
-                }
-                IconButton(onClick = {
-                    val files = selectedFileObjects()
-                    if (files.size == 1) {
-                        renameTarget = files.first()
-                        renameDraft = renameTarget?.name ?: ""
+                    OutlinedButton(
+                        onClick = {
+                            val files = selectedFileObjects()
+                            if (files.size == 1) {
+                                renameTarget = files.first()
+                                renameDraft = renameTarget?.name ?: ""
+                            }
+                        },
+                        enabled = selectedFileObjects().size == 1,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_edit),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Rename")
                     }
-                }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_edit),
-                        contentDescription = "Rename",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(onClick = {
-                    val files = selectedFileObjects()
-                    if (files.isNotEmpty()) {
-                        runCatching {
-                            viewModel.deleteFiles(files.map { it.path ?: "" }) { ok ->
-                                if (ok) {
-                                    viewModel.refreshSftp(state.path.ifBlank { "/" })
-                                    clearSelection()
+                    OutlinedButton(
+                        onClick = {
+                            val files = selectedFileObjects()
+                            if (files.isNotEmpty()) {
+                                runCatching {
+                                    viewModel.deleteFiles(files.map { it.path ?: "" }) { ok ->
+                                        if (ok) {
+                                            viewModel.refreshSftp(state.path.ifBlank { "/" })
+                                            clearSelection()
+                                        }
+                                    }
                                 }
                             }
-                        }
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Delete")
                     }
-                }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_delete),
-                        contentDescription = "Delete selected",
-                        tint = MaterialTheme.colorScheme.error
-                    )
                 }
             }
         } else {
@@ -547,35 +711,28 @@ private fun SftpConnectedContent(
                                         )
                                     } else if (file.isDirectory) {
                                         IconButton(
-                                            onClick = {
-                                                val folderName = file.name ?: "folder"
-                                                val localTarget = "/sdcard/Download/$folderName"
-                                                viewModel.downloadDirectory(file.path ?: "", localTarget) { result ->
-                                                    result.onSuccess { n ->
-                                                        Toast.makeText(
-                                                            context,
-                                                            "Downloaded $n file(s) to $localTarget",
-                                                            Toast.LENGTH_LONG
-                                                        ).show()
-                                                    }.onFailure { e ->
-                                                        Toast.makeText(
-                                                            context,
-                                                            "Folder download failed: ${e.message ?: "unknown error"}",
-                                                            Toast.LENGTH_LONG
-                                                        ).show()
-                                                    }
-                                                }
-                                            },
+                                            onClick = { startDownload(listOf(file)) },
                                             modifier = Modifier.size(32.dp)
                                         ) {
                                             Icon(
-                                                painter = painterResource(R.drawable.ic_arrow_downward),
+                                                painter = painterResource(R.drawable.ic_download),
                                                 contentDescription = "Download folder ${file.name}",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     } else {
+                                        IconButton(
+                                            onClick = { startDownload(listOf(file)) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_download),
+                                                contentDescription = "Download ${file.name}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                         IconButton(
                                             onClick = { editTarget = file },
                                             modifier = Modifier.size(32.dp)

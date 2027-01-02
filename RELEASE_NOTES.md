@@ -1,5 +1,15 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.5 (build 33) - latest-dev
+
+### Fixed
+
+- **Settings redesign for clarity** — dropdowns now open as overlay menus with their own scroll (no longer expand inline inside the page, so scrolling the options no longer scrolls Settings itself). Cards have proper inner padding and spacing, the duplicated in-page "Settings" heading is gone, and the layout is no longer cramped.
+- **Paper White and all terminal colour schemes now change the terminal background** — the terminal renderer had a hard-coded black background behind the text; it now uses the active scheme's background (and the colour-scheme override for per-connection settings applies to the full viewport).
+- **SFTP downloads now work and are easy to find** — selecting files/folders shows a clearly labelled **Download** button (with a real download icon), files also get a download icon next to Edit, and folder downloads use the same path. Downloads are written through MediaStore into public `Downloads/` (fixes silent failures caused by Android scoped storage), with a toast reporting files saved or the actual error.
+
+---
+
 ## Port Pilot v1.9.4 (build 32) - latest-dev
 
 ### Fixed

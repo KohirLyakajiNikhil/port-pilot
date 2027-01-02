@@ -1195,27 +1195,28 @@ class SshConnectionManager private constructor(private val context: Context) {
         }
     }
 
-    fun download(connectionId: String, remotePath: String, localPath: String, callback: (Boolean) -> Unit) {
+    fun download(connectionId: String, remotePath: String, localPath: String, callback: (Result<Unit>) -> Unit) {
         val holder = holders[connectionId]
         if (holder == null) {
-            callback(false)
+            callback(Result.failure(IllegalStateException("Not connected")))
             return
         }
         scope.launch {
-            val ok = runCatching {
-                val client = holder.client ?: return@runCatching false
+            debugLog("SFTP download start: remote=$remotePath local=$localPath")
+            val result = runCatching {
+                val client = holder.client ?: throw IllegalStateException("Not connected")
                 val sftp = client.newSFTPClient()
                 try {
                     sftp.fileTransfer.setPreserveAttributes(false)
                     sftp.get(remotePath, localPath)
-                    true
                 } finally {
                     runCatching { sftp.close() }
                 }
-            }.onFailure { error ->
+            }
+            result.exceptionOrNull()?.let { error ->
                 debugLog("SFTP download FAILED: remote=$remotePath error=${describeError(error)}")
-            }.getOrDefault(false)
-            withContext(Dispatchers.Main) { callback(ok) }
+            }
+            withContext(Dispatchers.Main) { callback(result) }
         }
     }
 

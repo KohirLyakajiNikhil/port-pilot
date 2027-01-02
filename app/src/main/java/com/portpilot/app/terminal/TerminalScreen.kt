@@ -1282,7 +1282,7 @@ private fun TerminalDisplay(
     }
 
     BoxWithConstraints(
-        modifier = Modifier.fillMaxWidth().background(Color(0xFF000000))
+        modifier = Modifier.fillMaxWidth().background(scheme.background)
     ) {
         val viewportHeight = maxHeight.value.toInt()
         // Approximate number of rows that fit in the terminal viewport so we
