@@ -646,19 +646,31 @@ private fun SftpConnectedContent(
     }
 
     if (isTransferDrawerOpen) {
-        TransferDrawer(
-            viewModel = viewModel,
-            onDismiss = { isTransferDrawerOpen = false },
-            transfers = transfers
-        )
+        // Full-screen dialog: as a plain Box child of this Column it would get
+        // zero height below the file list (invisible overlay bug).
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { isTransferDrawerOpen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            TransferDrawer(
+                viewModel = viewModel,
+                onDismiss = { isTransferDrawerOpen = false },
+                transfers = transfers
+            )
+        }
     }
 
     editTarget?.let { file ->
-        SftpEditorOverlay(
-            viewModel = viewModel,
-            file = file,
-            onClose = { editTarget = null }
-        )
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { editTarget = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            SftpEditorOverlay(
+                viewModel = viewModel,
+                file = file,
+                onClose = { editTarget = null }
+            )
+        }
     }
 }
 
@@ -710,7 +722,11 @@ private fun SftpEditorOverlay(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Box(modifier = Modifier
+        .fillMaxSize()
+        .background(MaterialTheme.colorScheme.background)
+        .imePadding()
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Editor header
             Row(

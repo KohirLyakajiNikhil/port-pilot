@@ -1,5 +1,19 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.2 (build 30) - latest-dev
+
+### Fixed
+
+- **Keyboard no longer covers the shortcut keys** (Android 15 / targetSdk 35): edge-to-edge is now enforced by the OS, so the app lifts its content above the keyboard explicitly (`imePadding`). The toolbar and status row stay visible while typing, as before.
+- **Keyboard restores reliably** — tapping the terminal (or the keyboard icon) reopens it again; the new URL-tap detector was swallowing taps on terminal text and is now consumed only when a link is actually hit.
+- **Pinch-to-zoom works** — the file list's scroll gesture was consuming two-finger events before the zoom detector; zoom is now handled at the initial pointer pass.
+- **The ⋮ menu (Save/Share transcript) is reachable again** — a long `user@host:ip` title pushed it off-screen; the title now truncates so all header actions fit.
+- **Remote file editor (pen icon) opens** — the editor was laid out as a zero-height child of the SFTP column and never appeared; it is now a proper full-screen dialog (the transfer drawer got the same fix).
+- **Notification permission** — `POST_NOTIFICATIONS` was missing from the manifest, so Android 13+ denied the "Notify when commands finish" toggle without ever showing a dialog. The dialog now appears.
+- **Troubleshooting log always writable** — if direct writes to `Documents/portpilot-debug.log` fail under scoped storage, the log falls back to a MediaStore-owned file with the same name in Documents (then to app storage), so diagnostics are never silently lost.
+
+---
+
 ## Port Pilot v1.9.1 (build 29) - latest-dev
 
 ### Fixed

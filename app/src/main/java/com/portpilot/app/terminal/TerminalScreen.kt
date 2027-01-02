@@ -9,8 +9,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -39,7 +41,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -407,9 +411,11 @@ fun TerminalScreen(
                 else session?.displayName ?: "Terminal",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.width(6.dp))
             if (shellStarted) {
                 Icon(
                     painter = painterResource(R.drawable.ic_link),
@@ -555,11 +561,28 @@ fun TerminalScreen(
                     indication = null,
                     enabled = shellStarted
                 ) { showTerminalKeyboard() }
-                // Pinch to zoom the terminal font (same bounds as the A−/A+ buttons).
+                // Pinch to zoom (same bounds as the A−/A+ buttons). Handled on
+                // the Initial pass so the LazyColumn's scroll never gets a
+                // chance to consume two-finger gestures first.
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        if (zoom != 1f) {
-                            fontSize = (fontSize * zoom).coerceIn(10f, 24f)
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var zooming = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.count { it.pressed } >= 2) {
+                                val zoom = event.calculateZoom()
+                                if (zoom != 1f) {
+                                    fontSize = (fontSize * zoom).coerceIn(10f, 24f)
+                                    zooming = true
+                                }
+                                if (zooming) {
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                            }
+                            if (event.changes.none { it.pressed }) break
                         }
                     }
                 }
@@ -1450,13 +1473,23 @@ private fun TerminalRow(
         onTextLayout = { layoutResult = it },
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(Unit) {
-                detectTapGestures { position ->
-                    layoutResult?.let { layout ->
-                        val offset = layout.getOffsetForPosition(position)
-                        annotated.getStringAnnotations("URL", offset, offset)
-                            .firstOrNull()
-                            ?.let { annotation -> onLinkTap(annotation.item) }
+            .pointerInput(annotated) {
+                // Consume the tap ONLY when a URL was hit — ordinary taps fall
+                // through to the terminal area so they still reopen the
+                // keyboard (the parent's tap handler).
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val up = waitForUpOrCancellation()
+                    if (up != null) {
+                        layoutResult?.let { layout ->
+                            val offset = layout.getOffsetForPosition(up.position)
+                            annotated.getStringAnnotations("URL", offset, offset)
+                                .firstOrNull()
+                                ?.let { annotation ->
+                                    onLinkTap(annotation.item)
+                                    up.consume()
+                                }
+                        }
                     }
                 }
             }

@@ -128,6 +128,16 @@ fun AppRoot() {
         },
         contentWindowInsets = WindowInsets.safeDrawing
     ) { padding ->
+        // Android 15 (targetSdk 35) enforces edge-to-edge: the system no longer
+        // resizes the window for the keyboard. Consume what the Scaffold gave
+        // us, then lift the content above the IME explicitly.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
+        ) {
         if (editorOpen) {
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                 AddConnectionScreen(
@@ -197,6 +207,7 @@ fun AppRoot() {
                     modifier = Modifier.padding(padding)
                 )
             }
+        }
         }
     }
 
