@@ -1,5 +1,13 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.6 (build 34) - latest-dev
+
+### Fixed
+
+- **Every connected host now gets its own terminal tab** — sessions were only created when the Terminal screen was shown for a connection, so connecting several hosts from the Hosts screen before opening Terminal left only the last one with a tab. Each successful connection now creates its terminal session immediately (in the background), so all connected hosts appear as tabs and keep accumulating output.
+
+---
+
 ## Port Pilot v1.9.5 (build 33) - latest-dev
 
 ### Fixed

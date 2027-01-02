@@ -299,9 +299,20 @@ private val connectionManager = SshConnectionManager.getInstance(application)
                 )
                 startStatsMonitoring(connection.id)
                 if (connection.autoReconnect) startAutoReconnectWatcher(connection)
-                val session = terminalSessions[connection.id]
-                if (session != null && !session.starting && !connectionManager.isShellOpen(connection.id)) {
-                    ensureTerminalShell(connection.id, activate = _activeTerminalSession.value == null || _activeTerminalSession.value === session)
+                // Every successful connection gets its own terminal session/tab
+                // immediately, even if the user is still on the Hosts screen.
+                // Relying on TerminalScreen to create it meant connecting
+                // several hosts before opening Terminal left all but the last
+                // one without a tab.
+                val existing = terminalSessions[connection.id]
+                if (existing == null) {
+                    ensureTerminalShell(connection.id, activate = true)
+                } else if (!existing.starting && !connectionManager.isShellOpen(connection.id)) {
+                    ensureTerminalShell(
+                        connection.id,
+                        activate = _activeTerminalSession.value == null ||
+                            _activeTerminalSession.value === existing
+                    )
                 }
             } else {
                 appendTerminal(listOf("— Connection failed: ${status.errorMessage ?: "unknown error"} —"))
