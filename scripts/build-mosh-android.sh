@@ -30,9 +30,10 @@ fetch() { # url, expected-dir
 build_one_abi() {
   local ABI="$1"
   local TRIPLE HOST TOOLCHAIN CC CXX PREFIX OUTABI
+  local OPENSSL_TARGET
   case "$ABI" in
-    arm64-v8a)  TRIPLE=aarch64-linux-android; HOST=aarch64-unknown-linux-android ;;
-    x86_64)     TRIPLE=x86_64-linux-android;  HOST=x86_64-unknown-linux-android ;;
+    arm64-v8a)  TRIPLE=aarch64-linux-android; HOST=aarch64-unknown-linux-android; OPENSSL_TARGET=android-arm64 ;;
+    x86_64)     TRIPLE=x86_64-linux-android;  HOST=x86_64-unknown-linux-android;  OPENSSL_TARGET=android-x86_64 ;;
     *) echo "unsupported ABI $ABI" >&2; return 1 ;;
   esac
   TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -52,7 +53,7 @@ build_one_abi() {
   if [ ! -f "$PREFIX/lib/libcrypto.a" ]; then
     echo "-- building openssl $OPENSSL_VER"
     (cd "$WORK/openssl-$OPENSSL_VER" &&
-      ./Configure android-arm64 -D__ANDROID_API__=$API no-shared no-tests \
+      ./Configure $OPENSSL_TARGET -D__ANDROID_API__=$API no-shared no-tests \
         --prefix="$PREFIX" --openssldir="$PREFIX/ssl" >/dev/null &&
       make clean >/dev/null 2>&1 || true
       make -j"$(nproc)" build_libs >/dev/null &&
