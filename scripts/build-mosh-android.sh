@@ -81,11 +81,17 @@ if [ ! -f "$PREFIX/lib/libncursesw.a" ]; then
       --without-cxx-binding --without-ada --disable-db-install \
       --with-default-terminfo-dir=/etc/terminfo >/dev/null &&
     make -j"$(nproc)" >/dev/null &&
-    make install >/dev/null)
+    make install.libs install.includes >/dev/null) ||
+  { echo "-- ncurses install failed"; ls -la "$WORK/ncurses-$NCURSES_VER/lib" 2>/dev/null; exit 1; }
+  # Diagnostics + belt-and-braces: copy static libs straight from the build
+  # tree in case install.libs skipped the termlib.
+  echo "-- ncurses build-tree libs:"; ls -la "$WORK/ncurses-$NCURSES_VER/lib" 2>/dev/null || true
+  for f in "$WORK/ncurses-$NCURSES_VER/lib/"lib*.a; do
+    [ -e "$f" ] && cp -f "$f" "$PREFIX/lib/"
+  done
   # mosh includes <curses.h> without the ncursesw/ prefix
   cp -f "$PREFIX/include/ncursesw/"*.h "$PREFIX/include/" 2>/dev/null || true
-  # Guarantee the plain-name archives mosh's configure links against:
-  # widec builds name them libtinfow/libncursesw.
+  # Guarantee the plain-name archives mosh links against (-ltinfo).
   if [ ! -e "$PREFIX/lib/libtinfo.a" ]; then
     if [ -e "$PREFIX/lib/libtinfow.a" ]; then
       cp "$PREFIX/lib/libtinfow.a" "$PREFIX/lib/libtinfo.a"
@@ -93,7 +99,7 @@ if [ ! -f "$PREFIX/lib/libncursesw.a" ]; then
       cp "$PREFIX/lib/libncursesw.a" "$PREFIX/lib/libtinfo.a"
     fi
   fi
-  echo "-- ncurses libs installed:"; ls -la "$PREFIX/lib"
+  echo "-- prefix libs:"; ls -la "$PREFIX/lib"
 fi
 
 # ---------------------------------------------------------------- mosh
