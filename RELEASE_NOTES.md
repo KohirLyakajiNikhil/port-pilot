@@ -1,5 +1,14 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.9.11 (build 39) - latest-dev
+
+### Fixed
+
+- **Importing connections no longer loses hosts** — importing a file with multiple hosts reported the right count but only kept the last one, because every loop iteration overwrote the store with the original list plus just the current import. All imported connections are now merged into the existing list in one write, so every host in the file appears in Hosts (duplicate ids are assigned fresh ids and credentials still require re-entry).
+- Added regression tests covering multi-host import, merging with existing hosts, duplicate-id handling and credential sanitization (149 unit tests total).
+
+---
+
 ## Port Pilot v1.9.10 (build 38) - latest-dev
 
 ### Fixed

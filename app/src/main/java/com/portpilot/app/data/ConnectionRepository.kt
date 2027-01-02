@@ -257,38 +257,59 @@ object ConnectionRepository {
     suspend fun importConnections(json: String): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
             val existing = readConnections().first
-            val existingIds = existing.map { it.id }.toMutableSet()
             val array = JSONArray(json)
-            var imported = 0
+            val parsed = mutableListOf<Connection>()
             for (i in 0 until array.length()) {
                 try {
-                    val obj = array.getJSONObject(i)
-                    val conn = connectionFromJson(obj)
-                    val newId = if (conn.id in existingIds) {
-                        UUID.randomUUID().toString()
-                    } else {
-                        existingIds.add(conn.id)
-                        conn.id
-                    }
-                    val sanitized = conn.copy(
-                        id = newId,
-                        password = null,
-                        privateKey = null,
-                        keyPassphrase = null,
-                        jumpPassword = null,
-                        jumpPrivateKey = null,
-                        jumpKeyPassphrase = null,
-                        proxyPassword = null,
-                        isConnected = false,
-                        lastConnected = 0
-                    )
-                    writeConnections(existing + sanitized)
-                    imported++
+                    parsed.add(connectionFromJson(array.getJSONObject(i)))
                 } catch (_: Exception) {
+                    // Skip malformed entries, keep importing the valid ones.
                 }
             }
+            val (merged, imported) = mergeImportedConnections(existing, parsed)
+            if (imported > 0) writeConnections(merged)
             imported
         }
+    }
+
+    /**
+     * Merges imported connections into [existing] without dropping earlier
+     * entries, sanitizes credentials (the user re-enters them), and gives any
+     * duplicate/blank id a fresh one. Returns the merged list and the number of
+     * connections added.
+     */
+    internal fun mergeImportedConnections(
+        existing: List<Connection>,
+        incoming: List<Connection>,
+        generateId: () -> String = { UUID.randomUUID().toString() }
+    ): Pair<List<Connection>, Int> {
+        val merged = existing.toMutableList()
+        val usedIds = existing.mapTo(mutableSetOf()) { it.id }
+        var imported = 0
+        for (conn in incoming) {
+            val newId = if (conn.id.isBlank() || conn.id in usedIds) {
+                generateId()
+            } else {
+                conn.id
+            }
+            usedIds.add(newId)
+            merged.add(
+                conn.copy(
+                    id = newId,
+                    password = null,
+                    privateKey = null,
+                    keyPassphrase = null,
+                    jumpPassword = null,
+                    jumpPrivateKey = null,
+                    jumpKeyPassphrase = null,
+                    proxyPassword = null,
+                    isConnected = false,
+                    lastConnected = 0
+                )
+            )
+            imported++
+        }
+        return merged to imported
     }
 
     // ------------------------------------------------------------------ Snippets
