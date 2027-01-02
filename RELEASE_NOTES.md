@@ -1,5 +1,13 @@
 # Port Pilot – Release Notes
 
+## Port Pilot v1.10.1 (build 43) - latest-dev
+
+### Fixed
+
+- **Crash when opening Docker** — the newly reachable Docker screen used an early `return@Column` inside its composable layout, which corrupts Compose's internal group accounting on (re)composition and crashes with `IndexOutOfBoundsException` (captured in the crash log as `Stack.pop` inside `ComposerImpl.exitGroup`). The screen is rewritten with plain if/else structure, and the connection state is now reactive (the screen updates when you connect/disconnect instead of only when reopened). Same crash could also fire on app start because the last screen was remembered as Docker.
+
+---
+
 ## Port Pilot v1.10.0 (build 42) - latest-dev
 
 ### Added

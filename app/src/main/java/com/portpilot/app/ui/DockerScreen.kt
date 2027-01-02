@@ -1,6 +1,5 @@
 package com.portpilot.app.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -9,25 +8,31 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.portpilot.app.AppViewModel
 import com.portpilot.app.R
-import com.portpilot.app.data.Connection
 import com.portpilot.app.data.DockerContainer
 import com.portpilot.app.data.DockerImage
 
+/**
+ * Docker containers/images on the currently selected (connected) server.
+ *
+ * Note: no early returns from composable lambdas here — an early
+ * `return@Column` corrupts Compose group accounting on recomposition and
+ * crashes with IndexOutOfBoundsException. Structure is plain if/else.
+ */
 @Composable
 fun DockerScreen(
     viewModel: AppViewModel,
     modifier: Modifier = Modifier
 ) {
-    val conn = viewModel.selectedConnection.value
-    val isConnected = viewModel.isConnected(conn?.id ?: "")
+    val selectedState = viewModel.selectedConnection.collectAsState()
+    val connections by viewModel.connections.collectAsState()
+    val selected = selectedState.value
+    val isConnected = selected != null && connections.any { it.id == selected.id && it.isConnected }
     val containers by viewModel.dockerContainers.collectAsState()
     val images by viewModel.dockerImages.collectAsState()
-    var showContainerDialog by remember { mutableStateOf(false) }
-    var containerName by remember { mutableStateOf("") }
-    var containerAction by remember { mutableStateOf<ContainerAction?>(null) }
 
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text(
@@ -37,42 +42,60 @@ fun DockerScreen(
         )
         Spacer(modifier = Modifier.height(16.dp))
 
+        val conn = selected
         if (conn == null || !isConnected) {
             Text(
                 text = "Connect to a server to manage Docker containers",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
             )
-            return@Column
+        } else {
+            DockerContent(
+                viewModel = viewModel,
+                connectionId = conn.id,
+                containers = containers,
+                images = images
+            )
         }
+    }
+}
 
+@Composable
+private fun DockerContent(
+    viewModel: AppViewModel,
+    connectionId: String,
+    containers: List<DockerContainer>,
+    images: List<DockerImage>
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
-                onClick = { viewModel.refreshDockerContainers(conn.id) },
+                onClick = { viewModel.refreshDockerContainers(connectionId) },
                 enabled = true
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_refresh),
-                    contentDescription = "Refresh"
+                    contentDescription = "Refresh containers"
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
             Button(
-                onClick = { viewModel.refreshDockerImages(conn.id) },
+                onClick = { viewModel.refreshDockerImages(connectionId) },
                 enabled = true
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_refresh),
-                    contentDescription = "Refresh Images"
+                    contentDescription = "Refresh images"
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
             Button(
-                onClick = { viewModel.executeDockerCommand(conn.id, "docker ps -a") },
+                onClick = { viewModel.executeDockerCommand(connectionId, "docker ps -a && docker images") },
                 enabled = true
             ) {
                 Text("Refresh All")
@@ -96,7 +119,7 @@ fun DockerScreen(
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.weight(1f, fill = false)
             ) {
                 items(containers) { container ->
                     Card(
@@ -114,13 +137,17 @@ fun DockerScreen(
                                 Text(
                                     text = container.name,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Spacer(modifier = Modifier.weight(1f))
                                 Text(
                                     text = container.status,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (container.status.contains("running")) MaterialTheme.colorScheme.success else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (container.status.contains("running")) {
+                                        MaterialTheme.colorScheme.success
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                             Text(
@@ -135,20 +162,23 @@ fun DockerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = { viewModel.executeDockerCommand(conn.id, "docker start ${container.id}") },
-                                    enabled = container.status != "running"
+                                    onClick = { viewModel.executeDockerCommand(connectionId, "docker start ${container.id}") },
+                                    enabled = !container.status.contains("running")
                                 ) {
                                     Text("Start")
                                 }
                                 Button(
-                                    onClick = { viewModel.executeDockerCommand(conn.id, "docker stop ${container.id}") },
-                                    enabled = container.status == "running"
+                                    onClick = { viewModel.executeDockerCommand(connectionId, "docker stop ${container.id}") },
+                                    enabled = container.status.contains("running")
                                 ) {
                                     Text("Stop")
                                 }
                                 Button(
-                                    onClick = { viewModel.executeDockerCommand(conn.id, "docker rm ${container.id}") },
-                                    enabled = true
+                                    onClick = { viewModel.executeDockerCommand(connectionId, "docker rm ${container.id}") },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                    )
                                 ) {
                                     Text("Remove")
                                 }
@@ -177,7 +207,7 @@ fun DockerScreen(
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.weight(1f, fill = false)
             ) {
                 items(images) { image ->
                     Card(
@@ -195,18 +225,18 @@ fun DockerScreen(
                                 Text(
                                     text = "${image.repository}:${image.tag}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Spacer(modifier = Modifier.weight(1f))
                                 Text(
                                     text = formatSize(image.size),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Spacer(modifier = Modifier.height(8.dp))
                             Button(
-                                onClick = { viewModel.executeDockerCommand(conn.id, "docker rmi ${image.id}") },
-                                enabled = true,
+                                onClick = { viewModel.executeDockerCommand(connectionId, "docker rmi ${image.id}") },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer
@@ -222,12 +252,9 @@ fun DockerScreen(
     }
 }
 
-@Composable
 private fun formatSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
     bytes < 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
     bytes < 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     else -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
 }
-
-private enum class ContainerAction { START, STOP, RESTART, REMOVE }
