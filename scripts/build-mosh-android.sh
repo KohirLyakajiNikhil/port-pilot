@@ -111,6 +111,7 @@ mkdir -p "$WORK/mosh-build"
   PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" \
   CPPFLAGS="-I$PREFIX/include" \
   LDFLAGS="-L$PREFIX/lib" \
+  LIBS="-llog" \
   ../mosh-$MOSH_VER/configure --host=$HOST --prefix="$OUT" --with-crypto-library=openssl \
     > "$WORK/mosh-configure.log" 2>&1) \
   || { echo "-- configure failed; tail of log:"; tail -40 "$WORK/mosh-configure.log"; exit 1; }
