@@ -1,6 +1,6 @@
 # Port Pilot — Privacy Policy
 
-_Last updated: January 1, 2027_
+_Last updated: January 2, 2027_
 
 Port Pilot is an offline-first SSH client. **We do not collect, transmit, sell, or share any personal data.** There is no Port Pilot account, no analytics, no advertising, and no tracking.
 
@@ -24,7 +24,7 @@ Port Pilot is an offline-first SSH client. **We do not collect, transmit, sell, 
 
 ## Backups
 
-Cloud backups of the app are disabled (`allowBackup=false`). Use the built-in encrypted backup/export features if you want to move data between devices yourself.
+Android cloud backup is enabled (`allowBackup=true`), so your host list, settings, snippets and history can be restored from your Google device backup after a reinstall. Because saved secrets are encrypted with a key held in the Android Keystore — which never leaves the device and is destroyed on uninstall — restored passwords and private keys cannot be decrypted; you re-enter them after a restore. Use the built-in JSON export (Settings → Data & Storage → Export connections) if you want to move host details between devices yourself; imported connections never carry credentials.
 
 ## Children
 

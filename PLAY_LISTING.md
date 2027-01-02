@@ -30,7 +30,7 @@ Port Pilot is a fast, privacy-first SSH client for Android. Manage servers, run 
 • Save or share the full terminal transcript as text
 
 ■ SFTP FILE MANAGER
-• Browse, upload, download, rename, delete, change permissions
+• Browse, upload, download, rename, delete; edit remote text files on the spot
 • Starts in your real home directory; clear error messages when a server refuses a transfer
 
 ■ SECURITY FIRST
@@ -39,21 +39,17 @@ Port Pilot is a fast, privacy-first SSH client for Android. Manage servers, run 
 • PuTTY .ppk import and key file picker
 • Host key verification with a known-hosts manager
 • Passwords & keys encrypted with Android Keystore (AES-256-GCM)
-• App lock with fingerprint/PIN and auto-lock
 
 ■ POWER FEATURES
 • Local (ssh -L), remote (ssh -R) and dynamic SOCKS5 (ssh -D) port forwarding
-• Jump hosts (bastion) and SOCKS/HTTP proxies
 • Snippets: save commands with variables, run anywhere
-• Multi-server execution: run one command on many hosts at once
 • Auto-reconnect and keep-alive
 
 ■ MONITORING & MORE
-• Live server stats: CPU, RAM, disk, load, network
-• Docker container & image management
-• Alert rules with thresholds
-• Encrypted backups: export/import everything as an encrypted file
-• Import ~/.ssh/config and PuTTY setups
+• Live server stats: CPU, RAM, disk, swap, network rates, processes, uptime
+• Per-host server picker with CPU/RAM/Disk history charts and auto-refresh
+• Multi-server execution: run one command on many hosts at once, with per-host results and history
+• Import ~/.ssh/config and connection exports (credentials always re-entered)
 
 ■ OPEN & HONEST
 • Open source: https://github.com/KohirLyakajiNikhil/port-pilot
